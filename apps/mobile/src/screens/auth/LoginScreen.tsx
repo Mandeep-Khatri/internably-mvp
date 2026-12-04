@@ -5,7 +5,7 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { z } from 'zod';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { googleLogin, login, resendVerification } from '@/api/auth';
@@ -135,15 +135,16 @@ export default function LoginScreen() {
 
     try {
       await GoogleNative.GoogleOneTapSignIn.checkPlayServices();
-      let response = await GoogleNative.GoogleOneTapSignIn.signIn();
-
-      if (GoogleNative.isNoSavedCredentialFoundResponse(response)) {
-        response = await GoogleNative.GoogleOneTapSignIn.createAccount();
+      if (Platform.OS === 'ios') {
+        // Internably logout does not clear the Google SDK's previous user.
+        await GoogleNative.GoogleOneTapSignIn.signOut();
       }
-      if (GoogleNative.isNoSavedCredentialFoundResponse(response)) {
-        response = await GoogleNative.GoogleOneTapSignIn.presentExplicitSignIn();
-      }
+      const response = await GoogleNative.GoogleOneTapSignIn.presentExplicitSignIn();
       if (GoogleNative.isCancelledResponse(response)) return;
+      if (GoogleNative.isNoSavedCredentialFoundResponse(response)) {
+        setGoogleError('No Google account was selected. Try again or log in with your .edu email.');
+        return;
+      }
 
       if (!GoogleNative.isSuccessResponse(response) || !response.data.idToken) {
         setGoogleError('Google sign-in did not return an ID token.');

@@ -5,19 +5,22 @@ import { AuthService } from './auth.service';
 describe('AuthService', () => {
   const prisma = {
     user: {
+      findFirst: jest.fn(),
       findUnique: jest.fn(),
+      create: jest.fn(),
       update: jest.fn(),
     },
     refreshToken: {
+      create: jest.fn(),
       updateMany: jest.fn(),
     },
     $transaction: jest.fn(),
   };
-  const jwtService = {};
+  const jwtService = { signAsync: jest.fn(), verifyAsync: jest.fn() };
   let service: AuthService;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
     process.env.JWT_ACCESS_SECRET = 'password-reset-test-secret';
     process.env.NODE_ENV = 'test';
     process.env.EMAIL_PROVIDER = 'mock';
@@ -33,6 +36,66 @@ describe('AuthService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('rejects a non-.edu email before creating an account', async () => {
+    await expect(service.register({ email: 'student@example.com', password: 'ExamplePassword123!' }))
+      .rejects.toThrow('valid .edu email address');
+
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it('allows a new .edu student to sign in after email verification without admin approval', async () => {
+    const credentials = { email: 'student@example.edu', password: 'ExamplePassword123!' };
+    const user = {
+      id: 'new-student',
+      email: credentials.email,
+      role: 'USER',
+      isVerified: false,
+      isApproved: false,
+      passwordHash: '',
+      verificationTokenHash: null as string | null,
+      verificationTokenExpiresAt: null as Date | null,
+    };
+
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    prisma.user.findUnique.mockImplementation(async ({ where }) => {
+      if (where.email === user.email) return user;
+      if (where.verificationTokenHash && where.verificationTokenHash === user.verificationTokenHash) return user;
+      return null;
+    });
+    prisma.user.findFirst.mockResolvedValue(null);
+    prisma.user.create.mockImplementation(async ({ data }) => Object.assign(user, data));
+    prisma.user.update.mockImplementation(async ({ data }) => Object.assign(user, data));
+    jwtService.signAsync.mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token');
+    jwtService.verifyAsync.mockResolvedValue({});
+
+    const registration = await service.register(credentials);
+    expect(registration).toMatchObject({ requiresEmailVerification: true, requiresApproval: false });
+    await expect(service.login(credentials)).rejects.toThrow('Email not verified');
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+
+    const token = new URL(registration.verificationLink!).searchParams.get('token')!;
+    await service.verifyEmail(token);
+
+    expect(user).toMatchObject({ isVerified: true, isApproved: true });
+    await expect(service.login(credentials)).resolves.toMatchObject({ accessToken: 'access-token' });
+    expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('still blocks password sign-in for an existing account with approval disabled', async () => {
+    const credentials = { email: 'restricted@example.edu', password: 'ExamplePassword123!' };
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'restricted-student',
+      email: credentials.email,
+      passwordHash: await bcrypt.hash(credentials.password, 4),
+      isVerified: true,
+      isApproved: false,
+    });
+
+    await expect(service.login(credentials)).rejects.toThrow('Application not approved yet');
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
   it('creates an expiring reset code without returning the code or token', async () => {

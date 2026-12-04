@@ -333,7 +333,8 @@ export class AuthService {
         passwordHash,
         verificationTokenHash,
         verificationTokenExpiresAt,
-        isApproved: false,
+        // A new .edu signup does not need manual approval. Login still requires inbox verification.
+        isApproved: true,
         profile: {
           create: {
             firstName: username,
@@ -358,8 +359,8 @@ export class AuthService {
     return {
       userId: user.id,
       requiresEmailVerification: true,
-      requiresApproval: true,
-      message: 'Check your .edu email to verify your Internably account.',
+      requiresApproval: false,
+      message: 'Check your .edu inbox to verify your email, then log in.',
       verificationLink: process.env.NODE_ENV === 'production' ? undefined : verificationLink,
     };
   }

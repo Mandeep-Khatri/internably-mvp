@@ -27,7 +27,7 @@ export default function SignUpScreen() {
     mutationFn: (payload: { email: string; password: string }) => register(payload.email, payload.password),
     onSuccess: (data: { message?: string; verificationLink?: string }) => {
       setFormError(null);
-      setSuccessMessage(data.message ?? 'Check your .edu email to verify your Internably account.');
+      setSuccessMessage(data.message ?? 'Check your .edu inbox to verify your email, then log in.');
       setVerificationLink(data.verificationLink ?? null);
       setPassword('');
       setConfirmPassword('');

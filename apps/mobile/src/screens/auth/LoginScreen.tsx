@@ -99,7 +99,6 @@ export default function LoginScreen() {
     ? getLoginRejectionMessage(mutation.error)
     : undefined;
   const needsVerification = rejection?.startsWith('Email not verified.');
-  const needsApproval = rejection === 'Application not approved yet';
   const resendAppliesToEmail = resendMutation.variables === email;
   const resendLink = resendAppliesToEmail ? resendMutation.data?.verificationLink : undefined;
 
@@ -227,15 +226,6 @@ export default function LoginScreen() {
       />
 
       {!!mutation.error && <Text style={styles.error}>{resolveErrorMessage(mutation.error)}</Text>}
-      {needsApproval && (
-        <Pressable
-          onPress={() => router.push('/(auth)/apply')}
-          style={styles.recoveryWrap}
-          accessibilityRole="link"
-        >
-          <Text style={styles.recoveryAction}>Haven’t applied yet? Apply to join</Text>
-        </Pressable>
-      )}
       {needsVerification && (
         <>
           <Pressable

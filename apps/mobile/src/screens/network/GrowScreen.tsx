@@ -72,6 +72,7 @@ export default function GrowScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const meId = meQuery.data?.id;
 
   const suggestionsQuery = useQuery<SuggestedUser[]>({
     queryKey: ['suggestions'],
@@ -175,14 +176,13 @@ export default function GrowScreen() {
   );
   const connectedUserIds = useMemo(() => {
     const ids = new Set<string>();
-    const meId = meQuery.data?.id;
     if (!meId) return ids;
     for (const connection of connectionsQuery.data ?? []) {
       if (connection.userAId === meId) ids.add(connection.userBId);
       if (connection.userBId === meId) ids.add(connection.userAId);
     }
     return ids;
-  }, [connectionsQuery.data, meQuery.data?.id]);
+  }, [connectionsQuery.data, meId]);
   const suggestions = useMemo(() => {
     const users = [...(suggestionsQuery.data ?? [])];
     const ids = new Set(users.map((user) => user.id));
@@ -195,11 +195,13 @@ export default function GrowScreen() {
     return users;
   }, [suggestionsQuery.data, outgoing]);
   const searchMatchesCurrent = trimmedQuery.length >= 2 && debouncedQuery === trimmedQuery;
-  const visibleUsers = searching
+  const candidateUsers = searching
     ? searchMatchesCurrent
       ? searchQuery.data ?? []
       : []
     : suggestions;
+  // Grow also includes cached outgoing requests; filter after combining the sources.
+  const visibleUsers = meId ? candidateUsers.filter((user) => user.id !== meId) : [];
   const searchPending =
     searching &&
     trimmedQuery.length >= 2 &&
@@ -252,6 +254,7 @@ export default function GrowScreen() {
             const sending = connectMutation.isPending && connectMutation.variables === item.id;
             const accepting =
               respondMutation.isPending && respondMutation.variables?.requestId === incomingRequest?.id;
+            const connectDisabled = !meId || item.id === meId || connected || requested || sending || accepting;
             const connectLabel = connected
               ? 'Connected'
               : requested
@@ -272,7 +275,7 @@ export default function GrowScreen() {
                   mutualText={searching && item.username ? `@${item.username}` : 'Student member'}
                   avatarUrl={item.profile?.avatarUrl ?? null}
                   onConnect={() => {
-                    if (connected || requested || sending || accepting) return;
+                    if (connectDisabled) return;
                     if (incomingRequest) {
                       respondMutation.mutate({ requestId: incomingRequest.id, action: 'accept' });
                       return;
@@ -280,7 +283,7 @@ export default function GrowScreen() {
                     connectMutation.mutate(item.id);
                   }}
                   connectLabel={connectLabel}
-                  connectDisabled={connected || requested || sending || accepting}
+                  connectDisabled={connectDisabled}
                   connectVariant={connected || requested ? 'success' : 'default'}
                   onPress={() => router.push(`/profile/${item.id}`)}
                 />
@@ -293,7 +296,11 @@ export default function GrowScreen() {
             </Text>
           }
           ListEmptyComponent={
-            searching ? (
+            meQuery.isPending ? (
+              <ActivityIndicator color={colors.primary} />
+            ) : !meId ? (
+              <Text style={styles.emptyText}>Unable to load your profile. Please try again.</Text>
+            ) : searching ? (
               trimmedQuery.length < 2 ? (
                 <Text style={styles.emptyText}>Type at least 2 characters to search for a member.</Text>
               ) : searchPending ? (

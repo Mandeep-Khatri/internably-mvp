@@ -282,7 +282,9 @@ export default function ProfileScreen() {
                 <Text style={styles.detailLine}>Skills: {skills.join(', ')}</Text>
               )}
               <Text style={styles.schoolCompany}>{schoolCompanyLine || 'Southern Company · Alabama Agricultural and Mechanical University · Atlanta Metropolitan Area'}</Text>
-              <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} peers`}</Text>
+              <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>
+                <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`}</Text>
+              </Pressable>
             </View>
           </View>
         }

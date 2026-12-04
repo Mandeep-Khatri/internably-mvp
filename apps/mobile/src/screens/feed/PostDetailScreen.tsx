@@ -49,7 +49,7 @@ export default function PostDetailScreen() {
   const commentInputRef = useRef<TextInput>(null);
   const queryClient = useQueryClient();
 
-  const postQuery = useQuery<PostDetail>({
+  const postQuery = useQuery<PostDetail | null>({
     queryKey: ['post', postId],
     queryFn: () => ResourcesApi.postById(postId),
     enabled: Boolean(postId),
@@ -64,7 +64,7 @@ export default function PostDetailScreen() {
   const commentsQuery = useQuery<Comment[]>({
     queryKey: ['post-comments', postId],
     queryFn: async () => (await api.get(`/posts/${postId}/comments`)).data,
-    enabled: Boolean(postId),
+    enabled: Boolean(post),
   });
 
   const commentMutation = useMutation({
@@ -120,6 +120,17 @@ export default function PostDetailScreen() {
     },
   });
 
+  if (!post) {
+    return (
+      <ScreenContainer>
+        <Text style={styles.title}>Post</Text>
+        <Text style={styles.loading}>
+          {postQuery.isPending ? 'Loading post…' : postQuery.isError ? 'Unable to load post.' : 'This post is unavailable.'}
+        </Text>
+      </ScreenContainer>
+    );
+  }
+
   return (
     <ScreenContainer scroll={false}>
       <FlatList
@@ -129,30 +140,26 @@ export default function PostDetailScreen() {
         ListHeaderComponent={
           <View>
             <Text style={styles.title}>Post</Text>
-            {!post ? (
-              <Text style={styles.loading}>{postQuery.isError ? 'Unable to load post.' : 'Loading post…'}</Text>
-            ) : (
-              <PostCard
-                authorName={postAuthorName(post)}
-                subtitle={post.author?.profile?.headline ?? 'Internably member'}
-                timestamp={post.createdAt ? new Date(post.createdAt).toLocaleDateString() : undefined}
-                avatarUrl={post.author?.profile?.avatarUrl ?? null}
-                content={post.content}
-                imageUrl={post.imageUrl ?? null}
-                likes={post._count?.likes ?? 0}
-                comments={post._count?.comments ?? 0}
-                liked={Boolean(post.likedByMe)}
-                likeDisabled={likeMutation.isPending}
-                onLike={() => likeMutation.mutate()}
-                onComment={() => commentInputRef.current?.focus()}
-                onShare={() => setShareVisible(true)}
-                onReport={
-                  meQuery.data?.id && post.author?.id && post.author.id !== meQuery.data.id
-                    ? () => setReportVisible(true)
-                    : undefined
-                }
-              />
-            )}
+            <PostCard
+              authorName={postAuthorName(post)}
+              subtitle={post.author?.profile?.headline ?? 'Internably member'}
+              timestamp={post.createdAt ? new Date(post.createdAt).toLocaleDateString() : undefined}
+              avatarUrl={post.author?.profile?.avatarUrl ?? null}
+              content={post.content}
+              imageUrl={post.imageUrl ?? null}
+              likes={post._count?.likes ?? 0}
+              comments={post._count?.comments ?? 0}
+              liked={Boolean(post.likedByMe)}
+              likeDisabled={likeMutation.isPending}
+              onLike={() => likeMutation.mutate()}
+              onComment={() => commentInputRef.current?.focus()}
+              onShare={() => setShareVisible(true)}
+              onReport={
+                meQuery.data?.id && post.author?.id && post.author.id !== meQuery.data.id
+                  ? () => setReportVisible(true)
+                  : undefined
+              }
+            />
             <Text style={styles.commentsTitle}>Comments</Text>
             <View style={styles.composer}>
               <Input ref={commentInputRef} placeholder="Write a comment" value={comment} onChangeText={setComment} multiline />

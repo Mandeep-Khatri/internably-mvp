@@ -1,0 +1,1 @@
+ALTER TABLE "Post" ADD COLUMN "hiddenAt" TIMESTAMP(3);

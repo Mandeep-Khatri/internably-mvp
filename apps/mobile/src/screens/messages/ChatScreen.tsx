@@ -113,7 +113,7 @@ export default function ChatScreen() {
                   <View style={styles.unavailablePost}>
                     <Text style={styles.unavailableTitle}>Post unavailable</Text>
                     <Text style={styles.unavailableBody}>
-                      This post may have been deleted.
+                      This post is no longer available to view.
                     </Text>
                   </View>
                 )

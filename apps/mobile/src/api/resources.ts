@@ -39,6 +39,8 @@ export const ResourcesApi = {
   adminReports: async () => (await api.get('/admin/reports')).data,
   updateReportStatus: async (id: string, status: 'OPEN' | 'REVIEWED' | 'RESOLVED') =>
     (await api.patch(`/admin/reports/${id}/status`, { status })).data,
+  updateReportedPostVisibility: async (reportId: string, hidden: boolean) =>
+    (await api.patch(`/admin/reports/${reportId}/post-visibility`, { hidden })).data,
   submitApplication: async (payload: Record<string, unknown>) => (await api.post('/applications', payload)).data,
   mediaUploadUrl: async (payload: { fileName: string; mimeType: string; kind: string }) =>
     (await api.post('/media/upload-url', payload)).data,

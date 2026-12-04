@@ -1,5 +1,5 @@
 import { ReportStatus } from '@prisma/client';
-import { IsEnum, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export const REPORT_REASONS = [
   'HARASSMENT',
@@ -26,4 +26,9 @@ export class CreateReportDto {
 export class UpdateReportStatusDto {
   @IsEnum(ReportStatus)
   status!: ReportStatus;
+}
+
+export class UpdateReportedPostVisibilityDto {
+  @IsBoolean()
+  hidden!: boolean;
 }

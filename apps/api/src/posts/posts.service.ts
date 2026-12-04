@@ -25,6 +25,7 @@ export class PostsService {
 
     const posts = await this.prisma.post.findMany({
       where: {
+        hiddenAt: null,
         OR: [
           { authorId: { in: [...connectedIds] } },
           { groupId: { in: groupIds } },
@@ -59,7 +60,7 @@ export class PostsService {
 
   async getById(id: string, userId: string) {
     const post = await this.prisma.post.findUnique({
-      where: { id },
+      where: { id, hiddenAt: null },
       include: {
         author: { include: { profile: true } },
         _count: { select: { likes: true, comments: true } },
@@ -72,7 +73,7 @@ export class PostsService {
   }
 
   async update(postId: string, userId: string, dto: UpdatePostDto) {
-    const post = await this.prisma.post.findUnique({ where: { id: postId } });
+    const post = await this.prisma.post.findUnique({ where: { id: postId, hiddenAt: null } });
     if (!post) throw new NotFoundException('Post not found');
     if (post.authorId !== userId) throw new ForbiddenException('Not your post');
     return this.prisma.post.update({ where: { id: postId }, data: dto });
@@ -88,7 +89,7 @@ export class PostsService {
 
   async like(postId: string, userId: string) {
     const post = await this.prisma.post.findUnique({
-      where: { id: postId },
+      where: { id: postId, hiddenAt: null },
       select: { authorId: true },
     });
     if (!post) throw new NotFoundException('Post not found');
@@ -115,12 +116,12 @@ export class PostsService {
   }
 
   unlike(postId: string, userId: string) {
-    return this.prisma.like.deleteMany({ where: { postId, userId } });
+    return this.prisma.like.deleteMany({ where: { postId, userId, post: { hiddenAt: null } } });
   }
 
   async comment(postId: string, userId: string, dto: CreateCommentDto) {
     const post = await this.prisma.post.findUnique({
-      where: { id: postId },
+      where: { id: postId, hiddenAt: null },
       select: { authorId: true },
     });
     if (!post) throw new NotFoundException('Post not found');
@@ -148,7 +149,7 @@ export class PostsService {
 
   comments(postId: string) {
     return this.prisma.comment.findMany({
-      where: { postId },
+      where: { postId, post: { hiddenAt: null } },
       include: { author: { include: { profile: true } } },
       orderBy: { createdAt: 'asc' },
     });

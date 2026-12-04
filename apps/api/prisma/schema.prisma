@@ -232,6 +232,7 @@ model Post {
   groupId     String?
   content     String
   imageUrl    String?
+  hiddenAt    DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 

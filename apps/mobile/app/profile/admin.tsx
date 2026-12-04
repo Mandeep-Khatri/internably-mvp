@@ -31,7 +31,7 @@ type AdminReport = {
   createdAt: string;
   reporter?: MemberSummary | null;
   reportedUser?: MemberSummary | null;
-  post?: { id: string; content: string; imageUrl?: string | null } | null;
+  post?: { id: string; content: string; imageUrl?: string | null; hiddenAt?: string | null } | null;
 };
 
 const REASON_LABELS: Record<string, string> = {
@@ -82,6 +82,40 @@ export default function AdminConsoleScreen() {
       Alert.alert('Unable to update report', 'Please check your connection and try again.');
     },
   });
+
+  const visibilityMutation = useMutation({
+    mutationFn: ({ reportId, hidden }: { reportId: string; hidden: boolean }) =>
+      ResourcesApi.updateReportedPostVisibility(reportId, hidden),
+    onSuccess: async () => {
+      await Promise.all(
+        ['admin-reports', 'feed', 'group', 'group-posts', 'post', 'post-comments', 'conversations', 'messages']
+          .map((key) => queryClient.invalidateQueries({ queryKey: [key] })),
+      );
+    },
+    onError: () => {
+      Alert.alert('Unable to change post visibility', 'Refresh the reports and try again.');
+    },
+  });
+
+  function confirmPostVisibility(report: AdminReport) {
+    if (!report.post || visibilityMutation.isPending) return;
+    const hidden = !report.post.hiddenAt;
+    const title = hidden ? 'Hide post' : 'Restore post';
+    Alert.alert(
+      `${title}?`,
+      hidden
+        ? 'Members will no longer be able to see this post. You can restore it later.'
+        : 'This post will be visible to members again.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: title,
+          style: hidden ? 'destructive' : 'default',
+          onPress: () => visibilityMutation.mutate({ reportId: report.id, hidden }),
+        },
+      ],
+    );
+  }
 
   if (meQuery.isLoading) {
     return (
@@ -169,7 +203,9 @@ export default function AdminConsoleScreen() {
 
                 {!!item.post && (
                   <View style={styles.postPreview}>
-                    <Text style={styles.metaLabel}>Reported post</Text>
+                    <Text style={styles.metaLabel}>
+                      {item.post.hiddenAt ? 'Reported post · Hidden from members' : 'Reported post'}
+                    </Text>
                     <Text numberOfLines={5} style={styles.postContent}>
                       {item.post.content}
                     </Text>
@@ -192,12 +228,30 @@ export default function AdminConsoleScreen() {
                       <Text style={styles.linkText}>View member</Text>
                     </Pressable>
                   )}
-                  {!!item.post?.id && (
+                  {!!item.post?.id && !item.post.hiddenAt && (
                     <Pressable
                       onPress={() => router.push(`/posts/${item.post?.id}`)}
                       style={styles.linkButton}
                     >
                       <Text style={styles.linkText}>View post</Text>
+                    </Pressable>
+                  )}
+                  {item.post && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={visibilityMutation.isPending}
+                      onPress={() => confirmPostVisibility(item)}
+                      style={[
+                        styles.linkButton,
+                        !item.post.hiddenAt && styles.hideButton,
+                        visibilityMutation.isPending && styles.disabled,
+                      ]}
+                    >
+                      <Text style={[styles.linkText, !item.post.hiddenAt && styles.hideText]}>
+                        {visibilityMutation.isPending && visibilityMutation.variables?.reportId === item.id
+                          ? 'Saving…'
+                          : item.post.hiddenAt ? 'Restore Post' : 'Hide Post'}
+                      </Text>
                     </Pressable>
                   )}
                 </View>
@@ -340,6 +394,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   linkText: { color: colors.primary, fontSize: 13, fontWeight: '800' },
+  hideButton: { borderColor: '#B42318' },
+  hideText: { color: '#B42318' },
   actions: { marginTop: spacing.md, flexDirection: 'row', gap: spacing.sm },
   actionButton: {
     flex: 1,

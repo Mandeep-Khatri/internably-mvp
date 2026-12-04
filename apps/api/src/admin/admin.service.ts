@@ -24,7 +24,7 @@ export class AdminService {
           },
         },
         post: {
-          select: { id: true, authorId: true, content: true, imageUrl: true },
+          select: { id: true, authorId: true, content: true, imageUrl: true, hiddenAt: true },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -42,6 +42,29 @@ export class AdminService {
       where: { id },
       data: { status },
     });
+  }
+
+  async updateReportedPostVisibility(reportId: string, hidden: boolean) {
+    const report = await this.prisma.report.findUnique({
+      where: { id: reportId },
+      select: { postId: true },
+    });
+    const postId = report?.postId;
+    if (!postId) throw new NotFoundException('Reported post not found');
+
+    // A retry should not overwrite the original hide timestamp.
+    const { count } = await this.prisma.post.updateMany({
+      where: { id: postId, hiddenAt: hidden ? null : { not: null } },
+      data: { hiddenAt: hidden ? new Date() : null },
+    });
+    if (!count) {
+      const existing = await this.prisma.post.findUnique({
+        where: { id: postId },
+        select: { id: true },
+      });
+      if (!existing) throw new NotFoundException('Reported post not found');
+    }
+    return { postId, hidden };
   }
 
   removePost(id: string) {

@@ -9,6 +9,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SendMessageDto } from './dto/messages.dto';
 
+function hideModeratedPostPreview<T extends { sharedPost: { hiddenAt: Date | null } | null }>(
+  message: T,
+) {
+  return message.sharedPost?.hiddenAt ? { ...message, sharedPost: null } : message;
+}
+
 @Injectable()
 export class MessagesService {
   constructor(
@@ -16,19 +22,23 @@ export class MessagesService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
-  conversations(userId: string) {
-    return this.prisma.conversation.findMany({
+  async conversations(userId: string) {
+    const conversations = await this.prisma.conversation.findMany({
       where: { members: { some: { userId } } },
       include: {
         members: { include: { user: { include: { profile: true } } } },
         messages: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          include: { sharedPost: { select: { id: true } } },
+          include: { sharedPost: { select: { id: true, hiddenAt: true } } },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
+    return conversations.map((conversation) => ({
+      ...conversation,
+      messages: conversation.messages.map(hideModeratedPostPreview),
+    }));
   }
 
   async createConversation(userId: string, peerId: string) {
@@ -67,7 +77,7 @@ export class MessagesService {
     });
     if (!membership) throw new NotFoundException('Conversation not found');
 
-    return this.prisma.message.findMany({
+    const messages = await this.prisma.message.findMany({
       where: { conversationId },
       include: {
         sender: { include: { profile: true } },
@@ -79,6 +89,7 @@ export class MessagesService {
       },
       orderBy: { createdAt: 'asc' },
     });
+    return messages.map(hideModeratedPostPreview);
   }
 
   async sendMessage(
@@ -112,7 +123,7 @@ export class MessagesService {
 
     if (sharedPostId) {
       const post = await this.prisma.post.findUnique({
-        where: { id: sharedPostId },
+        where: { id: sharedPostId, hiddenAt: null },
         select: { id: true },
       });
       if (!post) throw new NotFoundException('Post not found');
@@ -152,7 +163,7 @@ export class MessagesService {
       })),
     );
 
-    return message;
+    return hideModeratedPostPreview(message);
   }
 
   private async assertCanMessage(userId: string, peerId: string) {

@@ -44,7 +44,7 @@ export class GroupsService {
     return this.prisma.group.findUnique({
       where: { id },
       include: {
-        _count: { select: { members: true, posts: true } },
+        _count: { select: { members: true, posts: { where: { hiddenAt: null } } } },
       },
     });
   }
@@ -75,7 +75,7 @@ export class GroupsService {
 
   async groupPosts(groupId: string, userId: string) {
     const posts = await this.prisma.post.findMany({
-      where: { groupId },
+      where: { groupId, hiddenAt: null },
       include: {
         author: { include: { profile: true } },
         _count: { select: { likes: true, comments: true } },

@@ -53,7 +53,7 @@ export class ReportsService {
 
   async reportPost(reporterId: string, postId: string, dto: CreateReportDto) {
     const post = await this.prisma.post.findUnique({
-      where: { id: postId },
+      where: { id: postId, hiddenAt: null },
       select: { id: true, authorId: true },
     });
     if (!post) throw new NotFoundException('Post not found');

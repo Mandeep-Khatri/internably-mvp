@@ -1,15 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
-import { api } from '@/api/client';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Avatar, ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type SuggestedUser = {
   id: string;
+  username?: string | null;
   profile?: {
     firstName?: string | null;
     lastName?: string | null;
@@ -28,6 +28,20 @@ type Group = {
   _count?: { members?: number };
 };
 
+type Connection = {
+  id: string;
+  userAId: string;
+  userBId: string;
+};
+
+type ConnectionRequest = {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  fromUser?: SuggestedUser;
+  toUser?: SuggestedUser;
+};
+
 function userName(user: SuggestedUser) {
   const first = user.profile?.firstName?.trim() ?? '';
   const last = user.profile?.lastName?.trim() ?? '';
@@ -44,11 +58,37 @@ function userHeadline(user: SuggestedUser) {
 export default function GrowScreen() {
   const [tab, setTab] = useState<'grow' | 'catchup'>('grow');
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const qc = useQueryClient();
+  const trimmedQuery = query.trim();
+  const searching = trimmedQuery.length > 0;
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(trimmedQuery), 300);
+    return () => clearTimeout(timer);
+  }, [trimmedQuery]);
+
+  const meQuery = useQuery<{ id: string }>({
+    queryKey: ['me'],
+    queryFn: ResourcesApi.usersMe,
+  });
+  const meId = meQuery.data?.id;
 
   const suggestionsQuery = useQuery<SuggestedUser[]>({
     queryKey: ['suggestions'],
     queryFn: ResourcesApi.usersSuggestions,
+  });
+
+  const searchQuery = useQuery<SuggestedUser[]>({
+    queryKey: ['users-search', debouncedQuery],
+    queryFn: () => ResourcesApi.usersSearch(debouncedQuery),
+    enabled: tab === 'grow' && debouncedQuery.length >= 2,
+    staleTime: 30_000,
+  });
+
+  const connectionsQuery = useQuery<Connection[]>({
+    queryKey: ['connections'],
+    queryFn: ResourcesApi.connections,
   });
 
   const groupsQuery = useQuery<Group[]>({
@@ -56,19 +96,116 @@ export default function GrowScreen() {
     queryFn: ResourcesApi.groups,
   });
 
+  const outgoingQuery = useQuery<ConnectionRequest[]>({
+    queryKey: ['connection-requests', 'outgoing'],
+    queryFn: ResourcesApi.outgoingConnectionRequests,
+  });
+
+  const incomingQuery = useQuery<ConnectionRequest[]>({
+    queryKey: ['connection-requests', 'incoming'],
+    queryFn: ResourcesApi.incomingConnectionRequests,
+  });
+
   const connectMutation = useMutation({
-    mutationFn: async (userId: string) => api.post(`/connections/request/${userId}`),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['connections'] });
+    mutationFn: ResourcesApi.requestConnection,
+    onMutate: async (userId) => {
+      await qc.cancelQueries({ queryKey: ['connection-requests', 'outgoing'] });
+      const previous = qc.getQueryData<ConnectionRequest[]>(['connection-requests', 'outgoing']);
+      const toUser =
+        searchQuery.data?.find((user) => user.id === userId) ??
+        suggestionsQuery.data?.find((user) => user.id === userId);
+      qc.setQueryData<ConnectionRequest[]>(['connection-requests', 'outgoing'], (current = []) => [
+        ...current,
+        {
+          id: `pending-${userId}`,
+          fromUserId: '',
+          toUserId: userId,
+          toUser,
+        },
+      ]);
+      return { previous };
+    },
+    onError: (_error, _userId, context) => {
+      qc.setQueryData(['connection-requests', 'outgoing'], context?.previous ?? []);
+      Alert.alert('Unable to connect', 'Please check your network and try again.');
+    },
+    onSettled: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['suggestions'] }),
+        qc.invalidateQueries({ queryKey: ['users-search'] }),
+        qc.invalidateQueries({ queryKey: ['connection-requests', 'outgoing'] }),
+      ]);
     },
   });
 
-  const suggestions = suggestionsQuery.data ?? [];
-  const filteredSuggestions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return suggestions;
-    return suggestions.filter((u) => `${userName(u)} ${userHeadline(u)}`.toLowerCase().includes(q));
-  }, [suggestions, query]);
+  const respondMutation = useMutation({
+    mutationFn: ({ requestId, action }: { requestId: string; action: 'accept' | 'decline' }) =>
+      action === 'accept'
+        ? ResourcesApi.acceptConnectionRequest(requestId)
+        : ResourcesApi.declineConnectionRequest(requestId),
+    onMutate: async ({ requestId }) => {
+      await qc.cancelQueries({ queryKey: ['connection-requests', 'incoming'] });
+      const previous = qc.getQueryData<ConnectionRequest[]>(['connection-requests', 'incoming']);
+      qc.setQueryData<ConnectionRequest[]>(['connection-requests', 'incoming'], (current = []) =>
+        current.filter((request) => request.id !== requestId),
+      );
+      return { previous };
+    },
+    onError: (_error, _variables, context) => {
+      qc.setQueryData(['connection-requests', 'incoming'], context?.previous ?? []);
+      Alert.alert('Unable to update request', 'Please check your network and try again.');
+    },
+    onSettled: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['connection-requests', 'incoming'] }),
+        qc.invalidateQueries({ queryKey: ['connections'] }),
+        qc.invalidateQueries({ queryKey: ['suggestions'] }),
+        qc.invalidateQueries({ queryKey: ['users-search'] }),
+      ]);
+    },
+  });
+
+  const outgoing = outgoingQuery.data ?? [];
+  const incoming = incomingQuery.data ?? [];
+  const outgoingUserIds = useMemo(() => new Set(outgoing.map((request) => request.toUserId)), [outgoing]);
+  const incomingByUserId = useMemo(
+    () => new Map<string, ConnectionRequest>(
+      incoming.map((request) => [request.fromUserId, request] as const),
+    ),
+    [incoming],
+  );
+  const connectedUserIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!meId) return ids;
+    for (const connection of connectionsQuery.data ?? []) {
+      if (connection.userAId === meId) ids.add(connection.userBId);
+      if (connection.userBId === meId) ids.add(connection.userAId);
+    }
+    return ids;
+  }, [connectionsQuery.data, meId]);
+  const suggestions = useMemo(() => {
+    const users = [...(suggestionsQuery.data ?? [])];
+    const ids = new Set(users.map((user) => user.id));
+    for (const request of outgoing) {
+      if (request.toUser && !ids.has(request.toUser.id)) {
+        users.push(request.toUser);
+        ids.add(request.toUser.id);
+      }
+    }
+    return users;
+  }, [suggestionsQuery.data, outgoing]);
+  const searchMatchesCurrent = trimmedQuery.length >= 2 && debouncedQuery === trimmedQuery;
+  const candidateUsers = searching
+    ? searchMatchesCurrent
+      ? searchQuery.data ?? []
+      : []
+    : suggestions;
+  // Grow also includes cached outgoing requests; filter after combining the sources.
+  const visibleUsers = meId ? candidateUsers.filter((user) => user.id !== meId) : [];
+  const searchPending =
+    searching &&
+    trimmedQuery.length >= 2 &&
+    (!searchMatchesCurrent || searchQuery.isFetching);
 
   return (
     <ScreenContainer noPadding scroll={false}>
@@ -78,7 +215,7 @@ export default function GrowScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search"
+            placeholder="Search peer"
             placeholderTextColor="#7A7A7A"
             style={styles.searchInput}
             autoCapitalize="none"
@@ -105,41 +242,133 @@ export default function GrowScreen() {
       {tab === 'grow' ? (
         <FlatList
           key="grow-list"
-          data={filteredSuggestions}
+          data={visibleUsers}
           numColumns={2}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.gridContent}
           columnWrapperStyle={styles.column}
-          renderItem={({ item }) => (
-            <View style={styles.cardCol}>
-              <ConnectionCard
-                name={userName(item)}
-                headline={userHeadline(item)}
-                mutualText="Mutual peers in your network"
-                avatarUrl={item.profile?.avatarUrl ?? null}
-                onConnect={() => connectMutation.mutate(item.id)}
-                onPress={() => router.push(`/profile/${item.id}`)}
-              />
-            </View>
-          )}
+          renderItem={({ item }) => {
+            const connected = connectedUserIds.has(item.id);
+            const requested = outgoingUserIds.has(item.id);
+            const incomingRequest = incomingByUserId.get(item.id);
+            const sending = connectMutation.isPending && connectMutation.variables === item.id;
+            const accepting =
+              respondMutation.isPending && respondMutation.variables?.requestId === incomingRequest?.id;
+            const connectDisabled = !meId || item.id === meId || connected || requested || sending || accepting;
+            const connectLabel = connected
+              ? 'Connected'
+              : requested
+                ? 'Requested'
+                : accepting
+                  ? 'Accepting…'
+                  : incomingRequest
+                    ? 'Accept'
+                    : sending
+                      ? 'Sending…'
+                      : 'Connect';
+
+            return (
+              <View style={styles.cardCol}>
+                <ConnectionCard
+                  name={userName(item)}
+                  headline={userHeadline(item)}
+                  mutualText={searching && item.username ? `@${item.username}` : 'Student member'}
+                  avatarUrl={item.profile?.avatarUrl ?? null}
+                  onConnect={() => {
+                    if (connectDisabled) return;
+                    if (incomingRequest) {
+                      respondMutation.mutate({ requestId: incomingRequest.id, action: 'accept' });
+                      return;
+                    }
+                    connectMutation.mutate(item.id);
+                  }}
+                  connectLabel={connectLabel}
+                  connectDisabled={connectDisabled}
+                  connectVariant={connected || requested ? 'success' : 'default'}
+                  onPress={() => router.push(`/profile/${item.id}`)}
+                />
+              </View>
+            );
+          }}
           ListHeaderComponent={
-            <Text style={styles.sectionTitle}>People you may know from your student network</Text>
+            <Text style={styles.sectionTitle}>
+              {searching ? 'Search results' : 'People you may know from your student network'}
+            </Text>
+          }
+          ListEmptyComponent={
+            meQuery.isPending ? (
+              <ActivityIndicator color={colors.primary} />
+            ) : !meId ? (
+              <Text style={styles.emptyText}>Unable to load your profile. Please try again.</Text>
+            ) : searching ? (
+              trimmedQuery.length < 2 ? (
+                <Text style={styles.emptyText}>Type at least 2 characters to search for a member.</Text>
+              ) : searchPending ? (
+                <ActivityIndicator color={colors.primary} />
+              ) : searchQuery.isError ? (
+                <Text style={styles.emptyText}>Unable to search members. Please try again.</Text>
+              ) : (
+                <Text style={styles.emptyText}>No members found with that name or username.</Text>
+              )
+            ) : suggestionsQuery.isLoading ? (
+              <ActivityIndicator color={colors.primary} />
+            ) : (
+              <Text style={styles.emptyText}>No new people to suggest right now.</Text>
+            )
           }
         />
       ) : (
         <FlatList
           key="checkin-list"
-          data={groupsQuery.data ?? []}
+          data={incomingQuery.data ?? []}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.groupContent}
-          renderItem={({ item }) => (
-            <Pressable style={styles.groupCard} onPress={() => router.push(`/groups/${item.id}`)}>
-              <Text style={styles.groupName}>{item.name}</Text>
-              <Text style={styles.groupMeta}>{item.type ?? 'Group'} · {item._count?.members ?? 0} members</Text>
-              {!!item.description && <Text numberOfLines={2} style={styles.groupDesc}>{item.description}</Text>}
-            </Pressable>
-          )}
-          ListHeaderComponent={<Text style={styles.sectionTitle}>Communities to catch up with</Text>}
+          renderItem={({ item }) => {
+            const responding = respondMutation.isPending && respondMutation.variables?.requestId === item.id;
+            return (
+            <View style={styles.requestCard}>
+              <Pressable style={styles.requestPerson} onPress={() => router.push(`/profile/${item.fromUserId}`)}>
+                <Avatar name={userName(item.fromUser ?? { id: item.fromUserId })} uri={item.fromUser?.profile?.avatarUrl} size={58} />
+                <View style={styles.requestCopy}>
+                  <Text numberOfLines={1} style={styles.requestName}>{userName(item.fromUser ?? { id: item.fromUserId })}</Text>
+                  <Text numberOfLines={2} style={styles.requestHeadline}>{userHeadline(item.fromUser ?? { id: item.fromUserId })}</Text>
+                </View>
+              </Pressable>
+              <View style={styles.requestActions}>
+                <Pressable
+                  disabled={responding}
+                  onPress={() => respondMutation.mutate({ requestId: item.id, action: 'accept' })}
+                  style={[styles.acceptBtn, responding && styles.disabledBtn]}
+                >
+                  <Text style={styles.acceptText}>Accept</Text>
+                </Pressable>
+                <Pressable
+                  disabled={responding}
+                  onPress={() => respondMutation.mutate({ requestId: item.id, action: 'decline' })}
+                  style={[styles.denyBtn, responding && styles.disabledBtn]}
+                >
+                  <Text style={styles.denyText}>Deny</Text>
+                </Pressable>
+              </View>
+            </View>
+            );
+          }}
+          ListHeaderComponent={<Text style={styles.sectionTitle}>Connection requests</Text>}
+          ListEmptyComponent={incomingQuery.isLoading
+            ? <ActivityIndicator color={colors.primary} />
+            : <Text style={styles.emptyText}>No new connection requests.</Text>}
+          ListFooterComponent={
+            <View style={styles.communitiesSection}>
+              <Text style={styles.sectionTitle}>Communities to catch up with</Text>
+              {(groupsQuery.data ?? []).map((group) => (
+                <Pressable key={group.id} style={styles.groupCard} onPress={() => router.push(`/groups/${group.id}`)}>
+                  <Text style={styles.groupName}>{group.name}</Text>
+                  <Text style={styles.groupMeta}>{group.type ?? 'Group'} · {group._count?.members ?? 0} members</Text>
+                  {!!group.description && <Text numberOfLines={2} style={styles.groupDesc}>{group.description}</Text>}
+                </Pressable>
+              ))}
+            </View>
+          }
         />
       )}
     </ScreenContainer>
@@ -160,9 +389,9 @@ const styles = StyleSheet.create({
   },
   searchWrap: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 48,
     borderWidth: 0,
-    borderRadius: 18,
+    borderRadius: 24,
     backgroundColor: '#DCDCDC',
     flexDirection: 'row',
     alignItems: 'center',
@@ -171,9 +400,12 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    alignSelf: 'stretch',
     color: '#2E2E2E',
-    ...typography.secondary,
-    paddingVertical: 0,
+    fontSize: 17,
+    fontWeight: '400',
+    paddingVertical: 10,
+    textAlignVertical: 'center',
   },
   logoWrap: {
     width: 136,
@@ -236,6 +468,73 @@ const styles = StyleSheet.create({
   groupContent: {
     padding: spacing.md,
     paddingBottom: 110,
+  },
+  requestCard: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E0D6',
+    borderRadius: 16,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  requestPerson: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  requestCopy: {
+    flex: 1,
+  },
+  requestName: {
+    color: colors.text,
+    ...typography.subtitle,
+    fontWeight: '600',
+  },
+  requestHeadline: {
+    color: '#6B655F',
+    ...typography.secondary,
+    marginTop: 2,
+  },
+  requestActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.md,
+  },
+  acceptBtn: {
+    flex: 1,
+    minHeight: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    backgroundColor: colors.primary,
+  },
+  acceptText: {
+    color: '#FFFFFF',
+    ...typography.button,
+  },
+  denyBtn: {
+    flex: 1,
+    minHeight: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#9B2C2C',
+  },
+  denyText: {
+    color: '#9B2C2C',
+    ...typography.button,
+  },
+  disabledBtn: {
+    opacity: 0.55,
+  },
+  emptyText: {
+    color: colors.muted,
+    ...typography.body,
+    marginBottom: spacing.lg,
+  },
+  communitiesSection: {
+    marginTop: spacing.lg,
   },
   groupCard: {
     backgroundColor: '#FFFFFF',

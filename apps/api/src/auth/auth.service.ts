@@ -1,9 +1,18 @@
-import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
+
+const EMAIL_CODE_TTL_MS = 15 * 60_000;
+const EMAIL_CODE_RESEND_MS = 60_000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
 
 type GoogleTokenInfo = {
   sub?: string;
@@ -127,6 +136,50 @@ export class AuthService {
     return crypto.randomBytes(32).toString('hex');
   }
 
+  private hashEmailVerificationCode(email: string, code: string) {
+    return crypto
+      .createHmac('sha256', process.env.JWT_ACCESS_SECRET || 'change_me_access')
+      .update(`email-verification:${this.normalizeEmail(email)}:${code}`)
+      .digest('hex');
+  }
+
+  private createEmailVerificationCode(email: string, now = new Date()) {
+    const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+    return {
+      code,
+      data: {
+        codeHash: this.hashEmailVerificationCode(email, code),
+        expiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
+        requestedAt: now,
+        attempts: 0,
+      },
+    };
+  }
+
+  private ensureVerificationCodeDelivery() {
+    if ((process.env.NODE_ENV || '').toLowerCase() === 'production' && this.getEmailProvider() !== 'resend') {
+      throw new ServiceUnavailableException('Verification email delivery is not configured.');
+    }
+  }
+
+  private generatePasswordResetCode() {
+    return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+  }
+
+  private hashPasswordResetCode(email: string, code: string) {
+    const secret = process.env.JWT_ACCESS_SECRET || 'change_me_access';
+    return crypto
+      .createHmac('sha256', secret)
+      .update(`${this.normalizeEmail(email)}:${code}`)
+      .digest('hex');
+  }
+
+  private passwordResetResponse() {
+    return {
+      message: 'If that email exists, a 6-digit password reset code has been sent.',
+    };
+  }
+
   private getEmailProvider() {
     return (process.env.EMAIL_PROVIDER || 'mock').trim().toLowerCase();
   }
@@ -176,9 +229,14 @@ export class AuthService {
       return;
     }
 
-    // Mock mode for local development without an email provider.
-    console.log(`[Internably] email(mock) -> ${to} | ${subject}`);
-    console.log(text);
+    if (provider === 'mock') {
+      // Mock mode for local development without an email provider.
+      console.log(`[Internably] email(mock) -> ${to} | ${subject}`);
+      console.log(text);
+      return;
+    }
+
+    throw new BadRequestException(`Unsupported email provider: ${provider}`);
   }
 
   private getVerificationLink(token: string) {
@@ -232,6 +290,40 @@ export class AuthService {
     return verificationLink;
   }
 
+  private async sendPasswordResetEmail(email: string, code: string) {
+    await this.sendEmail({
+      to: email,
+      subject: 'Reset your Internably password',
+      text: `Your Internably password reset code is ${code}.\n\nThis code expires in 15 minutes. If you did not request this, you can ignore this email.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;line-height:1.5;color:#111">
+          <h2>Reset your Internably password</h2>
+          <p>Enter this one-time code in the Internably app:</p>
+          <p style="font-size:30px;letter-spacing:8px;font-weight:800;margin:20px 0">${code}</p>
+          <p>This code expires in 15 minutes.</p>
+          <p>If you did not request a password reset, you can ignore this email.</p>
+        </div>
+      `,
+    });
+  }
+
+  private async sendVerificationCodeEmail(email: string, code: string) {
+    await this.sendEmail({
+      to: email,
+      subject: 'Verify your Internably account',
+      text: `Your Internably email verification code is ${code}.\n\nEnter it in the app within 15 minutes. If you did not request this code, you can ignore this email.`,
+      html: `
+        <div style="font-family:Arial,sans-serif;line-height:1.5;color:#111">
+          <h2>Verify your Internably account</h2>
+          <p>Enter this one-time code in the Internably app:</p>
+          <p style="font-size:30px;letter-spacing:8px;font-weight:800;margin:20px 0">${code}</p>
+          <p>This code expires in 15 minutes.</p>
+          <p>If you did not request it, you can ignore this email.</p>
+        </div>
+      `,
+    });
+  }
+
   private async getGoogleTokenInfo(idToken: string): Promise<GoogleTokenInfo> {
     const url = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`;
     const response = await fetch(url);
@@ -262,59 +354,84 @@ export class AuthService {
     return candidate;
   }
 
+  private initialProfile(email: string, username: string) {
+    const university = this.inferUniversityFromEduEmail(email);
+    return {
+      create: {
+        firstName: username,
+        lastName: '',
+        ...(university
+          ? { school: { connectOrCreate: { where: { name: university }, create: { name: university } } } }
+          : {}),
+      },
+    };
+  }
+
+  private async beginEmailSignup(email: string, username: string, password: string) {
+    this.ensureVerificationCodeDelivery();
+    const signupAttempt = this.generateVerificationToken();
+    const passwordHash = await bcrypt.hash(password, 10);
+    const now = new Date();
+    const { code, data } = this.createEmailVerificationCode(email, now);
+    const pending = { username, passwordHash, attemptHash: this.hashVerificationToken(signupAttempt), ...data };
+    const created = await this.prisma.pendingEmailSignup.createMany({
+      data: { email, ...pending },
+      skipDuplicates: true,
+    });
+    if (!created.count) {
+      const restarted = await this.prisma.pendingEmailSignup.updateMany({
+        where: { email, requestedAt: { lte: new Date(now.getTime() - EMAIL_CODE_RESEND_MS) } },
+        data: pending,
+      });
+      if (!restarted.count) throw new BadRequestException('Please wait a minute before requesting another signup code.');
+    }
+    await this.sendVerificationCodeEmail(email, code);
+    return {
+      signupAttempt,
+      requiresEmailVerification: true,
+      requiresApproval: false,
+      message: 'Check your .edu inbox for a 6-digit verification code.',
+    };
+  }
+
   async register(dto: RegisterDto) {
     const normalizedEmail = this.normalizeEmail(dto.email);
     if (!this.isEduEmail(normalizedEmail)) {
       throw new BadRequestException(this.studentOnlyMessage);
     }
-
     const localPart = normalizedEmail.split('@')[0] ?? '';
     const usernameSeed = dto.username?.trim() || localPart;
-    const username = await this.createUniqueUsername(usernameSeed);
     const exists = await this.prisma.user.findFirst({
       where: { email: normalizedEmail },
     });
     if (exists) throw new BadRequestException('Email already exists');
+    if (dto.verificationMethod === 'code') {
+      return this.beginEmailSignup(normalizedEmail, usernameSeed, dto.password);
+    }
 
+    // Keep link signup available for clients released before in-app verification.
+    const username = await this.createUniqueUsername(usernameSeed);
     const passwordHash = await bcrypt.hash(dto.password, 10);
-    const rawVerificationToken = this.generateVerificationToken();
-    const verificationTokenHash = this.hashVerificationToken(rawVerificationToken);
-    const verificationTokenExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    const university = this.inferUniversityFromEduEmail(normalizedEmail);
+    const token = this.generateVerificationToken();
     const user = await this.prisma.user.create({
       data: {
         email: normalizedEmail,
         username,
         passwordHash,
-        verificationTokenHash,
-        verificationTokenExpiresAt,
-        isApproved: false,
-        profile: {
-          create: {
-            firstName: username,
-            lastName: '',
-            ...(university
-              ? {
-                  school: {
-                    connectOrCreate: {
-                      where: { name: university },
-                      create: { name: university },
-                    },
-                  },
-                }
-              : {}),
-          },
-        },
+        verificationTokenHash: this.hashVerificationToken(token),
+        verificationTokenExpiresAt: new Date(Date.now() + 24 * 60 * 60_000),
+        // A new .edu signup does not need manual approval. Login still requires inbox verification.
+        isApproved: true,
+        profile: this.initialProfile(normalizedEmail, username),
       },
     });
 
-    const verificationLink = await this.sendVerificationEmail(user.email, rawVerificationToken);
-
+    const verificationLink = await this.sendVerificationEmail(user.email, token);
     return {
       userId: user.id,
       requiresEmailVerification: true,
-      requiresApproval: true,
-      message: 'Check your .edu email to verify your Internably account.',
+      requiresApproval: false,
+      message: 'Check your .edu inbox to verify your email, then log in.',
       verificationLink: process.env.NODE_ENV === 'production' ? undefined : verificationLink,
     };
   }
@@ -390,6 +507,163 @@ export class AuthService {
       message: 'Verification email sent. Check your .edu inbox.',
       verificationLink: process.env.NODE_ENV === 'production' ? undefined : verificationLink,
     };
+  }
+
+  async resendVerificationCode(email: string, signupAttempt?: string) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const response = { message: 'If that .edu address is awaiting verification, check its inbox for a code.' };
+    if (!this.isEduEmail(normalizedEmail)) return response;
+    this.ensureVerificationCodeDelivery();
+
+    if (signupAttempt) {
+      const now = new Date();
+      const { code, data } = this.createEmailVerificationCode(normalizedEmail, now);
+      const refreshed = await this.prisma.pendingEmailSignup.updateMany({
+        where: {
+          email: normalizedEmail,
+          attemptHash: this.hashVerificationToken(signupAttempt),
+          requestedAt: { lte: new Date(now.getTime() - EMAIL_CODE_RESEND_MS) },
+        },
+        data,
+      });
+      if (refreshed.count) await this.sendVerificationCodeEmail(normalizedEmail, code);
+      return response;
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, isVerified: true },
+    });
+    if (!user || user.isVerified) return response;
+
+    const now = new Date();
+    const { code, data } = this.createEmailVerificationCode(normalizedEmail, now);
+    // Only one request can issue a code during each cooldown window, even across API workers.
+    const created = await this.prisma.emailVerificationCode.createMany({
+      data: { userId: user.id, ...data },
+      skipDuplicates: true,
+    });
+    if (!created.count) {
+      const refreshed = await this.prisma.emailVerificationCode.updateMany({
+        where: {
+          userId: user.id,
+          requestedAt: { lte: new Date(now.getTime() - EMAIL_CODE_RESEND_MS) },
+          user: { isVerified: false },
+        },
+        data,
+      });
+      if (!refreshed.count) return response;
+    }
+
+    await this.sendVerificationCodeEmail(normalizedEmail, code);
+    return response;
+  }
+
+  private invalidEmailVerificationCode() {
+    return new BadRequestException('Invalid or expired verification code. You can request a new one.');
+  }
+
+  private emailVerificationCodeMatches(email: string, code: string, codeHash: string) {
+    const expected = Buffer.from(codeHash, 'hex');
+    const received = Buffer.from(this.hashEmailVerificationCode(email, code), 'hex');
+    return expected.length === received.length && crypto.timingSafeEqual(expected, received);
+  }
+
+  private async completeEmailSignup(email: string, code: string, signupAttempt: string) {
+    const pending = await this.prisma.pendingEmailSignup.findUnique({ where: { email } });
+    const attemptHash = this.hashVerificationToken(signupAttempt);
+    if (!pending || pending.attemptHash !== attemptHash || pending.expiresAt <= new Date() || pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+      throw this.invalidEmailVerificationCode();
+    }
+
+    const activeChallenge = {
+      email,
+      attemptHash,
+      codeHash: pending.codeHash,
+      requestedAt: pending.requestedAt,
+      attempts: { lt: EMAIL_CODE_MAX_ATTEMPTS },
+      expiresAt: { gt: new Date() },
+    };
+    if (!this.emailVerificationCodeMatches(email, code, pending.codeHash)) {
+      await this.prisma.pendingEmailSignup.updateMany({
+        where: activeChallenge,
+        data: { attempts: { increment: 1 } },
+      });
+      throw this.invalidEmailVerificationCode();
+    }
+
+    const username = await this.createUniqueUsername(pending.username);
+    await this.prisma.$transaction(async (prisma) => {
+      const consumed = await prisma.pendingEmailSignup.deleteMany({
+        where: { ...activeChallenge, expiresAt: { gt: new Date() } },
+      });
+      if (!consumed.count) throw this.invalidEmailVerificationCode();
+      if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw new BadRequestException('Email already exists. Please log in.');
+      }
+      await prisma.user.create({
+        data: {
+          email,
+          username,
+          passwordHash: pending.passwordHash,
+          isVerified: true,
+          isApproved: true,
+          profile: this.initialProfile(email, username),
+        },
+      });
+    });
+    return { message: 'Email verified and account created. You can now log in.' };
+  }
+
+  async verifyEmailCode(email: string, code: string, signupAttempt?: string) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const invalidCode = () => this.invalidEmailVerificationCode();
+    if (!this.isEduEmail(normalizedEmail)) throw invalidCode();
+    if (signupAttempt) return this.completeEmailSignup(normalizedEmail, code, signupAttempt);
+
+    const user = await this.prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, isVerified: true, emailVerificationCode: true },
+    });
+    const entry = user?.emailVerificationCode;
+    if (!user || user.isVerified || !entry || entry.expiresAt <= new Date() || entry.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+      throw invalidCode();
+    }
+
+    if (!this.emailVerificationCodeMatches(normalizedEmail, code, entry.codeHash)) {
+      await this.prisma.emailVerificationCode.updateMany({
+        where: {
+          userId: user.id,
+          codeHash: entry.codeHash,
+          requestedAt: entry.requestedAt,
+          attempts: { lt: EMAIL_CODE_MAX_ATTEMPTS },
+          expiresAt: { gt: new Date() },
+        },
+        data: { attempts: { increment: 1 } },
+      });
+      throw invalidCode();
+    }
+
+    const verified = await this.prisma.$transaction(async (prisma) => {
+      const consumed = await prisma.emailVerificationCode.deleteMany({
+        where: {
+          userId: user.id,
+          codeHash: entry.codeHash,
+          requestedAt: entry.requestedAt,
+          attempts: { lt: EMAIL_CODE_MAX_ATTEMPTS },
+          expiresAt: { gt: new Date() },
+        },
+      });
+      if (!consumed.count) return false;
+      const updated = await prisma.user.updateMany({
+        where: { id: user.id, isVerified: false },
+        data: { isVerified: true, verificationTokenHash: null, verificationTokenExpiresAt: null },
+      });
+      return updated.count > 0;
+    });
+    if (!verified) throw invalidCode();
+
+    return { message: 'Email verified successfully. You can now log in.' };
   }
 
   async googleAuth(idToken: string) {
@@ -531,22 +805,111 @@ export class AuthService {
   }
 
   async forgotPassword(email: string) {
-    const user = await this.prisma.user.findUnique({ where: { email } });
-    if (!user) return { message: 'If that email exists, reset instructions were sent.' };
-    const token = await this.jwtService.signAsync(
-      { sub: user.id, type: 'password-reset' },
-      { secret: process.env.JWT_ACCESS_SECRET || 'change_me_access', expiresIn: '30m' },
-    );
-    return { message: 'Password reset token generated (MVP)', token };
+    const normalizedEmail = this.normalizeEmail(email);
+    const response = this.passwordResetResponse();
+
+    if (
+      (process.env.NODE_ENV || '').toLowerCase() === 'production' &&
+      this.getEmailProvider() !== 'resend'
+    ) {
+      throw new ServiceUnavailableException('Password reset email delivery is not configured.');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (!user) return response;
+
+    const now = new Date();
+    const cooldownStartedAt = new Date(now.getTime() - 60_000);
+    if (user.passwordResetRequestedAt && user.passwordResetRequestedAt > cooldownStartedAt) {
+      return response;
+    }
+
+    const code = this.generatePasswordResetCode();
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordResetCodeHash: this.hashPasswordResetCode(normalizedEmail, code),
+        passwordResetCodeExpiresAt: new Date(now.getTime() + 15 * 60_000),
+        passwordResetRequestedAt: now,
+        passwordResetAttempts: 0,
+      },
+    });
+
+    try {
+      await this.sendPasswordResetEmail(normalizedEmail, code);
+    } catch (error) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          passwordResetCodeHash: null,
+          passwordResetCodeExpiresAt: null,
+          passwordResetRequestedAt: null,
+          passwordResetAttempts: 0,
+        },
+      });
+      if (error instanceof BadRequestException) throw error;
+      console.error('[Internably] Unable to send password reset email', error);
+      return response;
+    }
+
+    return response;
   }
 
-  async resetPassword(token: string, newPassword: string) {
-    const payload = await this.jwtService.verifyAsync<{ sub: string; type: string }>(token, {
-      secret: process.env.JWT_ACCESS_SECRET || 'change_me_access',
-    });
-    if (payload.type !== 'password-reset') throw new UnauthorizedException('Invalid token type');
+  async resetPassword(email: string, code: string, newPassword: string) {
+    const normalizedEmail = this.normalizeEmail(email);
+    const user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
+    const invalidCode = () => new BadRequestException('Invalid or expired password reset code.');
+
+    if (
+      !user?.passwordResetCodeHash ||
+      !user.passwordResetCodeExpiresAt ||
+      user.passwordResetCodeExpiresAt <= new Date() ||
+      user.passwordResetAttempts >= 5
+    ) {
+      throw invalidCode();
+    }
+
+    const providedHash = this.hashPasswordResetCode(normalizedEmail, code);
+    const expected = Buffer.from(user.passwordResetCodeHash, 'hex');
+    const provided = Buffer.from(providedHash, 'hex');
+    const matches = expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+
+    if (!matches) {
+      const nextAttempts = user.passwordResetAttempts + 1;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data:
+          nextAttempts >= 5
+            ? {
+                passwordResetCodeHash: null,
+                passwordResetCodeExpiresAt: null,
+                passwordResetAttempts: nextAttempts,
+              }
+            : { passwordResetAttempts: nextAttempts },
+      });
+      throw invalidCode();
+    }
+
     const passwordHash = await bcrypt.hash(newPassword, 10);
-    await this.prisma.user.update({ where: { id: payload.sub }, data: { passwordHash } });
-    return { message: 'Password updated' };
+    const passwordChangedAt = new Date();
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          passwordHash,
+          passwordChangedAt,
+          passwordResetCodeHash: null,
+          passwordResetCodeExpiresAt: null,
+          passwordResetRequestedAt: null,
+          passwordResetAttempts: 0,
+        },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: passwordChangedAt },
+      }),
+    ]);
+
+    return { message: 'Password updated. Please log in with your new password.' };
   }
 }

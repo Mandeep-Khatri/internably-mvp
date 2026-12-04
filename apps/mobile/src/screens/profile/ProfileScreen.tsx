@@ -8,7 +8,8 @@ import { colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
-
+import { File } from 'expo-file-system';
+import { fetch } from 'expo/fetch';
 type MeResponse = {
   profile?: {
     firstName?: string | null;
@@ -104,11 +105,7 @@ export default function ProfileScreen() {
     Object.entries(data.fields ?? {}).forEach(([key, value]) => {
       form.append(key, String(value));
     });
-    form.append('file', {
-      uri,
-      name: fileName,
-      type: mimeType,
-    } as unknown as Blob);
+    form.append('file', new File(uri));
 
     const uploadRes = await fetch(data.uploadUrl, {
       method: 'POST',
@@ -219,7 +216,7 @@ export default function ProfileScreen() {
             <Pressable
               onPress={() => {
                 setMenuOpen(false);
-                Linking.openURL('https://internably.com/privacy');
+                Linking.openURL('https://www.internably.com/privacy-policy');
               }}
               style={styles.menuItem}
             >
@@ -231,6 +228,7 @@ export default function ProfileScreen() {
 
       <FlatList
         data={[]}
+        renderItem={() => null}
         keyExtractor={(_, i) => `${i}`}
         contentContainerStyle={styles.content}
         ListHeaderComponent={
@@ -284,7 +282,9 @@ export default function ProfileScreen() {
                 <Text style={styles.detailLine}>Skills: {skills.join(', ')}</Text>
               )}
               <Text style={styles.schoolCompany}>{schoolCompanyLine || 'Southern Company · Alabama Agricultural and Mechanical University · Atlanta Metropolitan Area'}</Text>
-              <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} peers`}</Text>
+              <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>
+                <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`}</Text>
+              </Pressable>
             </View>
           </View>
         }
@@ -312,9 +312,9 @@ const styles = StyleSheet.create({
   },
   searchWrap: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 48,
     borderWidth: 0,
-    borderRadius: 18,
+    borderRadius: 24,
     backgroundColor: '#DCDCDC',
     flexDirection: 'row',
     alignItems: 'center',
@@ -323,9 +323,12 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    alignSelf: 'stretch',
     color: '#2E2E2E',
-    ...typography.secondary,
-    paddingVertical: 0,
+    fontSize: 17,
+    fontWeight: '400',
+    paddingVertical: 10,
+    textAlignVertical: 'center',
   },
   brandWrap: {
     width: 136,

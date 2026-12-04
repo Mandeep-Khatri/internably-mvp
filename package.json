@@ -12,6 +12,19 @@
     "build": "npm run build -w apps/api && npm run build -w packages/types && npm run build -w packages/ui",
     "db:generate": "npm run prisma:generate -w apps/api",
     "db:migrate": "npm run prisma:migrate -w apps/api",
+    "db:deploy": "npm run prisma:deploy -w apps/api",
     "db:seed": "npm run prisma:seed -w apps/api"
+  },
+  "overrides": {
+    "expo-font": "~57.0.4",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native": "0.86.3"
+  },
+  "devDependencies": {
+    "expo": "~57.0.31",
+    "expo-font": "~57.0.4",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
   }
 }

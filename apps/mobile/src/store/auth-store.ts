@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
+import { queryClient } from '../lib/query-client';
 
 type AuthState = {
   accessToken: string | null;
@@ -29,6 +30,7 @@ export const useAuthStore = create<AuthState>((set) => ({
   clear: async () => {
     await AsyncStorage.multiRemove([ACCESS, REFRESH, ONBOARDED]);
     set({ accessToken: null, refreshToken: null, isOnboarded: false });
+    queryClient.clear();
   },
   hydrate: async () => {
     const values = await AsyncStorage.multiGet([ACCESS, REFRESH, ONBOARDED]);

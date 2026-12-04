@@ -1,9 +1,11 @@
 import { useMutation } from '@tanstack/react-query';
-import React, { useMemo, useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { isAxiosError } from 'axios';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { register } from '@/api/auth';
+import { useSignupVerificationStore } from '@/store/signup-verification-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
 
@@ -14,49 +16,62 @@ function isEduEmail(value: string) {
   return domain.endsWith('.edu');
 }
 
+function getErrorMessage(error: unknown, fallback: string) {
+  if (isAxiosError<{ message?: string | string[] }>(error)) {
+    if (error.message === 'Network Error') return 'Can’t reach Internably. Check your connection and try again.';
+    const message = error.response?.data?.message ?? error.message;
+    return Array.isArray(message) ? message.join(', ') : message;
+  }
+  return fallback;
+}
+
 export default function SignUpScreen() {
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [verificationLink, setVerificationLink] = useState<string | null>(null);
+  const setAttempt = useSignupVerificationStore((state) => state.setAttempt);
 
   const mutation = useMutation({
-    mutationFn: (payload: { email: string; password: string }) => register(payload.email, payload.password),
-    onSuccess: (data: { message?: string; verificationLink?: string }) => {
-      setFormError(null);
-      setSuccessMessage(data.message ?? 'Check your .edu email to verify your Internably account.');
-      setVerificationLink(data.verificationLink ?? null);
+    mutationFn: (payload: { email: string; username: string; password: string }) =>
+      register(payload.email, payload.username, payload.password),
+    onSuccess: (data, payload) => {
       setPassword('');
       setConfirmPassword('');
-      setUsername('');
-    },
-    onError: (error: unknown) => {
-      const maybeAxiosError = error as { response?: { data?: { message?: string | string[] } }; message?: string };
-      if (maybeAxiosError.message === 'Network Error') {
-        setFormError(
-          'Network error: cannot reach Internably API. Start backend on port 4000 and set EXPO_PUBLIC_API_URL to your Mac IP (example: http://10.0.0.243:4000/api).',
-        );
-        setSuccessMessage(null);
-        setVerificationLink(null);
-        return;
+      if (data.signupAttempt) {
+        setAttempt({ email: payload.email, id: data.signupAttempt });
+        router.push({ pathname: '/(auth)/verify-email', params: { email: payload.email, signup: '1' } });
       }
-      const message = maybeAxiosError.response?.data?.message ?? maybeAxiosError.message;
-      setFormError(Array.isArray(message) ? message.join(', ') : message ?? 'Sign up failed.');
-      setSuccessMessage(null);
-      setVerificationLink(null);
     },
   });
 
-  const disabled = useMemo(() => mutation.isPending, [mutation.isPending]);
+  const normalizedEmail = email.trim().toLowerCase();
+  const registrationMatchesEmail = mutation.variables?.email === normalizedEmail;
+  const registrationError = registrationMatchesEmail ? mutation.error : null;
+  const emailAlreadyExists =
+    isAxiosError<{ message?: unknown }>(registrationError) &&
+    registrationError.response?.status === 400 &&
+    registrationError.response.data?.message === 'Email already exists';
+  const signupError = formError ?? (registrationError
+    ? emailAlreadyExists
+      ? 'An account already exists for this email. Log in, or verify your email if you haven’t yet.'
+      : getErrorMessage(registrationError, 'Sign up failed.')
+    : null);
+  const signupAttempt = registrationMatchesEmail && mutation.isSuccess ? mutation.data.signupAttempt : undefined;
+  const successMessage = registrationMatchesEmail && mutation.isSuccess && !signupAttempt
+    ? mutation.data.message ?? 'Check your .edu inbox to verify your email.'
+    : null;
+
+  function openVerification() {
+    router.push({
+      pathname: '/(auth)/verify-email',
+      params: signupAttempt ? { email: normalizedEmail, signup: '1' } : { email: normalizedEmail },
+    });
+  }
 
   function onCreateAccount() {
-    const normalizedEmail = email.trim().toLowerCase();
     setFormError(null);
-    setSuccessMessage(null);
-    setVerificationLink(null);
 
     if (!isEduEmail(normalizedEmail)) {
       setFormError(STUDENT_ONLY_MESSAGE);
@@ -78,14 +93,19 @@ export default function SignUpScreen() {
       return;
     }
 
-    mutation.mutate({ email: normalizedEmail, password });
+    mutation.mutate({ email: normalizedEmail, username: username.trim(), password });
   }
 
   return (
     <ScreenContainer>
       <View style={styles.topRow}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.back}>{'<'}</Text>
+        <Pressable
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          hitSlop={12}
+        >
+          <Text style={styles.back}>Back</Text>
         </Pressable>
       </View>
 
@@ -94,35 +114,37 @@ export default function SignUpScreen() {
         <Text style={styles.sub}>Where Interns Connect & Grow</Text>
       </View>
 
-      <Input placeholder="Email Address (.edu)" autoCapitalize="none" value={email} onChangeText={setEmail} />
+      <Input
+        placeholder="Email Address (.edu)"
+        autoCapitalize="none"
+        value={email}
+        onChangeText={(value) => {
+          setEmail(value);
+          setFormError(null);
+        }}
+      />
       <Input placeholder="Username" autoCapitalize="none" value={username} onChangeText={setUsername} />
       <Input placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
       <Input placeholder="Confirm Password" secureTextEntry value={confirmPassword} onChangeText={setConfirmPassword} />
 
-      {!!formError && <Text style={styles.error}>{formError}</Text>}
+      {!!signupError && <Text style={styles.error}>{signupError}</Text>}
       {!!successMessage && <Text style={styles.success}>{successMessage}</Text>}
-      {!!verificationLink && (
-        <Pressable onPress={() => Linking.openURL(verificationLink)}>
-          <Text style={styles.devLink}>Open verification link (dev)</Text>
+      {(emailAlreadyExists || !!signupAttempt) && (
+        <Pressable onPress={openVerification} accessibilityRole="link" style={styles.verificationWrap}>
+          <Text style={styles.verificationLink}>{signupAttempt ? 'Enter verification code' : 'Verify your email'}</Text>
         </Pressable>
       )}
 
       <Button
-        title={disabled ? 'Creating Account...' : 'Create Account'}
+        title={mutation.isPending ? 'Sending code…' : 'Continue'}
         onPress={onCreateAccount}
-        disabled={disabled}
+        disabled={mutation.isPending || !!signupAttempt}
         style={styles.mainButton}
       />
 
-      <Pressable onPress={() => router.push('/(auth)/apply')}>
-        <Text style={styles.join}>
-          Already created account? <Text style={styles.joinBase}>Apply to join</Text>
-        </Text>
-      </Pressable>
-
-      <Pressable onPress={() => router.push('/(auth)/sign-in')}>
-        <Text style={styles.apply}>
-          Already verified? <Text style={styles.joinBase}>Sign In</Text>
+      <Pressable onPress={() => router.dismissTo('/(auth)/sign-in')} accessibilityRole="link" hitSlop={8}>
+        <Text style={styles.loginPrompt}>
+          Already created account? <Text style={styles.loginLink}>Login</Text>
         </Text>
       </Pressable>
     </ScreenContainer>
@@ -135,10 +157,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   back: {
-    color: colors.text,
-    fontSize: 46,
-    lineHeight: 50,
-    fontWeight: '500',
+    color: colors.primary,
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: '700',
   },
   topHeader: {
     marginTop: spacing.xs,
@@ -156,25 +178,27 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     marginBottom: spacing.md,
   },
-  join: {
+  loginPrompt: {
     textAlign: 'center',
-    color: colors.primary,
+    color: '#2E2A36',
     fontSize: 16,
     lineHeight: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     marginTop: 4,
   },
-  joinBase: {
-    color: '#2E2A36',
-    fontWeight: '700',
+  loginLink: {
+    color: colors.primary,
+    fontWeight: '800',
   },
-  apply: {
-    textAlign: 'center',
-    color: '#2E2A36',
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
+  verificationWrap: {
+    alignSelf: 'flex-start',
     marginTop: 8,
+  },
+  verificationLink: {
+    color: colors.primary,
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: '700',
   },
   error: {
     color: '#B42318',
@@ -186,14 +210,6 @@ const styles = StyleSheet.create({
   success: {
     color: '#067647',
     marginTop: 6,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
-  },
-  devLink: {
-    marginTop: 8,
-    color: '#1A73E8',
-    textDecorationLine: 'underline',
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '600',

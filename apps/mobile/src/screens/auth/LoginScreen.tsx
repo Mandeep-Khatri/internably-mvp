@@ -1,62 +1,28 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
-import * as AuthSession from 'expo-auth-session';
+import { isAxiosError } from 'axios';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
-import { Controller, useForm } from 'react-hook-form';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Controller, useForm, useWatch } from 'react-hook-form';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { z } from 'zod';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
-import { googleLogin, login, resendVerification } from '@/api/auth';
+import { googleLogin, login } from '@/api/auth';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
 
-type AuthSessionResult = {
-  type: 'success' | 'error' | 'cancel' | 'dismiss';
-  params?: { id_token?: string };
-  authentication?: { idToken?: string };
-};
-
-let GoogleProvider: {
-  useAuthRequest?: (
-    config: Record<string, string | undefined>,
-  ) => [
-    unknown,
-    AuthSessionResult | null,
-    (options?: Record<string, unknown>) => Promise<AuthSessionResult>,
-  ];
-  useIdTokenAuthRequest?: (
-    config: Record<string, string | undefined>,
-  ) => [
-    unknown,
-    AuthSessionResult | null,
-    (options?: Record<string, unknown>) => Promise<AuthSessionResult>,
-  ];
-} | null = null;
-
-let WebBrowserModule: { maybeCompleteAuthSession?: () => void } | null = null;
+type GoogleSignInModule = typeof import('react-native-nitro-google-signin');
+let GoogleNative: GoogleSignInModule | null = null;
 
 try {
+  // Keep Expo Go usable for email login even though it cannot load native Google Sign-In.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  GoogleProvider = require('expo-auth-session/providers/google');
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  WebBrowserModule = require('expo-web-browser');
-  WebBrowserModule?.maybeCompleteAuthSession?.();
+  GoogleNative = require('react-native-nitro-google-signin');
 } catch {
-  // Google auth packages are optional during compile; runtime message guides installation.
+  // The native module is present in Internably development and production builds only.
 }
-
-const useGoogleIdTokenAuthRequest =
-  GoogleProvider?.useAuthRequest ??
-  GoogleProvider?.useIdTokenAuthRequest ??
-  ((_: Record<string, string | undefined>) =>
-    [null, null, async () => ({ type: 'error' as const })] as const satisfies [
-      unknown,
-      AuthSessionResult | null,
-      (options?: Record<string, unknown>) => Promise<AuthSessionResult>,
-    ]);
 
 const schema = z.object({
   email: z.string().min(1, 'Email or username is required'),
@@ -71,61 +37,31 @@ function resolveErrorMessage(error: unknown) {
     message?: string;
   };
   if (maybeAxiosError.message === 'Network Error') {
-    return 'Network error: cannot reach Internably API. Start backend on port 4000 and set EXPO_PUBLIC_API_URL to your Mac IP (example: http://10.0.0.243:4000/api).';
+    return 'Network error: cannot reach the Internably API. Check your internet connection and API configuration.';
   }
   const message = maybeAxiosError.response?.data?.message ?? maybeAxiosError.message;
   if (Array.isArray(message)) return message.join(', ');
   return message ?? 'Unable to sign in. Please try again.';
 }
 
+function getLoginRejectionMessage(error: unknown) {
+  if (!isAxiosError<{ message?: unknown }>(error) || error.response?.status !== 401) return;
+  const message = error.response.data?.message;
+  if (typeof message === 'string') return message;
+}
+
 export default function LoginScreen() {
   const setTokens = useAuthStore((s) => s.setTokens);
   const [googleError, setGoogleError] = useState<string | null>(null);
-  const [resendMessage, setResendMessage] = useState<string | null>(null);
-  const [resendLink, setResendLink] = useState<string | null>(null);
   const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
-
-  const googleClientIds = useMemo(
-    () => ({
-      expoClientId: process.env.EXPO_PUBLIC_GOOGLE_EXPO_CLIENT_ID,
-      iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-      androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-      webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-    }),
-    [],
-  );
-
-  const googleRedirectUri = useMemo(() => {
-    const envRedirect = process.env.EXPO_PUBLIC_GOOGLE_REDIRECT_URI;
-    if (envRedirect) return envRedirect;
-    const username = process.env.EXPO_PUBLIC_EXPO_USERNAME;
-    if (!username) return undefined;
-    return `https://auth.expo.io/@${username}/internably-mobile`;
-  }, []);
-
-  const googleAuthConfig = useMemo(() => {
-    if (isExpoGo) {
-      return {
-        clientId: googleClientIds.webClientId,
-        webClientId: googleClientIds.webClientId,
-        responseType: 'id_token',
-      };
-    }
-    return {
-      ...googleClientIds,
-    };
-  }, [isExpoGo, googleClientIds, googleRedirectUri]);
-
-  const googleConfigured = Boolean(
-    (isExpoGo
-      ? googleClientIds.webClientId && googleRedirectUri
-      : googleClientIds.webClientId ||
-        googleClientIds.iosClientId ||
-        googleClientIds.androidClientId ||
-        googleClientIds.expoClientId),
-  );
-
-  const [request, response, promptAsync] = useGoogleIdTokenAuthRequest(googleAuthConfig);
+  const googleConfig = Constants.expoConfig?.extra as
+    | { googleWebClientId?: string; googleIosClientId?: string }
+    | undefined;
+  const googleWebClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || googleConfig?.googleWebClientId;
+  const googleIosClientId =
+    process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || googleConfig?.googleIosClientId;
+  const googleConfigured = Boolean(googleWebClientId && googleIosClientId);
 
   const {
     control,
@@ -157,96 +93,87 @@ export default function LoginScreen() {
     },
   });
 
-  const resendMutation = useMutation({
-    mutationFn: async (email: string) => resendVerification(email),
-    onSuccess: (data) => {
-      setResendMessage(data.message ?? 'Verification email sent.');
-      setResendLink(data.verificationLink ?? null);
-    },
-    onError: (error: unknown) => {
-      setResendMessage(resolveErrorMessage(error));
-      setResendLink(null);
-    },
-  });
+  const email = useWatch({ control, name: 'email' }).trim();
+  const rejection = email === mutation.variables?.email.trim()
+    ? getLoginRejectionMessage(mutation.error)
+    : undefined;
+  const needsVerification = rejection?.startsWith('Email not verified.');
 
   useEffect(() => {
-    if (!response) return;
-
-    if (response.type !== 'success') {
-      if (response.type === 'error') {
-        setGoogleError('Google sign-in failed. Please try again.');
-      }
-      return;
+    if (!isExpoGo && GoogleNative && googleWebClientId && googleIosClientId) {
+      GoogleNative.GoogleOneTapSignIn.configure({
+        webClientId: googleWebClientId,
+        iosClientId: googleIosClientId,
+        offlineAccess: false,
+        autoSelectOnSignIn: false,
+      });
     }
-
-    const idToken =
-      (response.params as { id_token?: string } | undefined)?.id_token ??
-      response.authentication?.idToken;
-
-    if (!idToken) {
-      setGoogleError('Google sign-in did not return an id token.');
-      return;
-    }
-    googleMutation.mutate(idToken);
-  }, [response]);
+  }, [googleIosClientId, googleWebClientId, isExpoGo]);
 
   async function handleGoogleLogin() {
     setGoogleError(null);
-    if (!GoogleProvider?.useIdTokenAuthRequest) {
+    if (isExpoGo) {
       setGoogleError(
-        'Google auth packages are missing. Run: npx expo install expo-auth-session expo-web-browser',
+        'Google login requires the Internably development build. It cannot run inside Expo Go.',
+      );
+      return;
+    }
+    if (!GoogleNative) {
+      setGoogleError(
+        'This build does not include native Google login. Install the newest Internably development build.',
       );
       return;
     }
     if (!googleConfigured) {
-      setGoogleError(
-        'Google login is not configured. In Expo Go set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID and EXPO_PUBLIC_GOOGLE_REDIRECT_URI=https://auth.expo.io/@YOUR_EXPO_USERNAME/internably-mobile.',
-      );
+      setGoogleError('Google login is missing its Web or iOS OAuth client ID.');
       return;
     }
 
-    if (isExpoGo) {
-      if (!request || !googleRedirectUri || !(request as { url?: string }).url) {
-        setGoogleError('Google auth request not ready yet. Please try again.');
+    try {
+      await GoogleNative.GoogleOneTapSignIn.checkPlayServices();
+      if (Platform.OS === 'ios') {
+        // Internably logout does not clear the Google SDK's previous user.
+        await GoogleNative.GoogleOneTapSignIn.signOut();
+      }
+      const response = await GoogleNative.GoogleOneTapSignIn.presentExplicitSignIn();
+      if (GoogleNative.isCancelledResponse(response)) return;
+      if (GoogleNative.isNoSavedCredentialFoundResponse(response)) {
+        setGoogleError('No Google account was selected. Try again or log in with your .edu email.');
         return;
       }
 
-      const requestUrl = (request as { url: string; redirectUri: string }).url;
-      const returnUrl = (request as { url: string; redirectUri: string }).redirectUri;
+      if (!GoogleNative.isSuccessResponse(response) || !response.data.idToken) {
+        setGoogleError('Google sign-in did not return an ID token.');
+        return;
+      }
 
-      const authUrl = new URL(requestUrl);
-      authUrl.searchParams.set('redirect_uri', googleRedirectUri);
-
-      const startUrl =
-        `${googleRedirectUri}/start?authUrl=${encodeURIComponent(authUrl.toString())}` +
-        `&returnUrl=${encodeURIComponent(returnUrl)}`;
-
-      await promptAsync({ url: startUrl } as unknown as Record<string, unknown>);
-      return;
+      googleMutation.mutate(response.data.idToken);
+    } catch (error) {
+      if (GoogleNative.isErrorWithCode(error)) {
+        if (error.code === GoogleNative.statusCodes.SIGN_IN_CANCELLED) return;
+        if (error.code === GoogleNative.statusCodes.DEVELOPER_ERROR) {
+          setGoogleError(
+            'Google rejected this app configuration. Check the OAuth client IDs and signing certificate.',
+          );
+          return;
+        }
+        setGoogleError(error.message || 'Google sign-in failed. Please try again.');
+        return;
+      }
+      setGoogleError(resolveErrorMessage(error));
     }
-
-    await promptAsync();
   }
 
-  function handleResendVerification() {
-    setResendMessage(null);
-    setResendLink(null);
+  function handleForgotPassword() {
     const email = getValues('email')?.trim();
-    if (!email) {
-      setResendMessage('Enter your .edu email first, then tap resend verification.');
-      return;
-    }
-    resendMutation.mutate(email);
+    router.push({
+      pathname: '/(auth)/forgot-password',
+      params: email ? { email } : undefined,
+    });
   }
 
   return (
     <ScreenContainer>
-      <View style={styles.topRow}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.back}>{'<'}</Text>
-        </Pressable>
-      </View>
-
       <View style={styles.brandWrap}>
         <InternablyLogo compact />
       </View>
@@ -282,16 +209,9 @@ export default function LoginScreen() {
         )}
       />
 
-      <View style={styles.linksRow}>
-        <Pressable onPress={() => {}} style={styles.forgotWrap}>
-          <Text style={styles.forgot}>Forgot password?</Text>
-        </Pressable>
-        <Pressable onPress={handleResendVerification} style={styles.resendWrap}>
-          <Text style={styles.resend}>
-            {resendMutation.isPending ? 'Sending...' : 'Resend verification'}
-          </Text>
-        </Pressable>
-      </View>
+      <Pressable onPress={handleForgotPassword} style={styles.forgotWrap} accessibilityRole="link">
+        <Text style={styles.forgot}>Forgot password?</Text>
+      </Pressable>
 
       <Button
         title={mutation.isPending ? 'Logging In...' : 'Log In'}
@@ -300,17 +220,20 @@ export default function LoginScreen() {
       />
 
       {!!mutation.error && <Text style={styles.error}>{resolveErrorMessage(mutation.error)}</Text>}
-      {!!resendMessage && <Text style={styles.info}>{resendMessage}</Text>}
-      {!!resendLink && (
-        <Pressable onPress={() => Linking.openURL(resendLink)}>
-          <Text style={styles.devLink}>Open verification link (dev)</Text>
+      {needsVerification && (
+        <Pressable
+          onPress={() => router.push({ pathname: '/(auth)/verify-email', params: { email } })}
+          style={styles.recoveryWrap}
+          accessibilityRole="link"
+        >
+          <Text style={styles.recoveryAction}>Verify your email</Text>
         </Pressable>
       )}
 
       <Pressable
-        style={[styles.social, (!request || googleMutation.isPending) && styles.socialDisabled]}
+        style={[styles.social, googleMutation.isPending && styles.socialDisabled]}
         onPress={handleGoogleLogin}
-        disabled={!request || googleMutation.isPending}
+        disabled={googleMutation.isPending}
       >
         <Text style={styles.socialIcon}>G</Text>
         <Text style={styles.socialText}>
@@ -338,32 +261,18 @@ export default function LoginScreen() {
 }
 
 const styles = StyleSheet.create({
-  topRow: {
-    minHeight: 42,
-    justifyContent: 'center',
-  },
-  back: {
-    color: colors.text,
-    fontSize: 46,
-    lineHeight: 50,
-    fontWeight: '500',
-  },
   brandWrap: {
     alignItems: 'center',
     marginBottom: spacing.md,
   },
   forgotWrap: {
-    alignItems: 'flex-start',
-  },
-  linksRow: {
+    alignSelf: 'flex-start',
     marginTop: 2,
     marginBottom: spacing.md,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
   },
-  resendWrap: {
-    alignItems: 'flex-end',
+  recoveryWrap: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
   },
   forgot: {
     color: colors.primary,
@@ -371,7 +280,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '700',
   },
-  resend: {
+  recoveryAction: {
     color: '#0C8A46',
     fontSize: 15,
     lineHeight: 20,
@@ -383,22 +292,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '600',
-  },
-  info: {
-    color: '#186A3B',
-    marginTop: 8,
-    marginBottom: 4,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
-  },
-  devLink: {
-    color: '#0B61A4',
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '700',
-    textDecorationLine: 'underline',
-    marginBottom: spacing.sm,
   },
   social: {
     minHeight: 52,

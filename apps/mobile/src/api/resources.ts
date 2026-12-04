@@ -4,19 +4,41 @@ export const ResourcesApi = {
   feed: async () => (await api.get('/posts/feed')).data,
   groups: async () => (await api.get('/groups')).data,
   connections: async () => (await api.get('/connections')).data,
+  incomingConnectionRequests: async () => (await api.get('/connections/requests/incoming')).data,
+  outgoingConnectionRequests: async () => (await api.get('/connections/requests/outgoing')).data,
+  requestConnection: async (userId: string) => (await api.post(`/connections/request/${userId}`)).data,
+  acceptConnectionRequest: async (requestId: string) =>
+    (await api.post(`/connections/accept/${requestId}`)).data,
+  declineConnectionRequest: async (requestId: string) =>
+    (await api.post(`/connections/decline/${requestId}`)).data,
   removeConnection: async (userId: string) => (await api.delete(`/connections/${userId}`)).data,
   blockUser: async (userId: string, reason: string) =>
     (await api.post(`/connections/block/${userId}`, { reason })).data,
+  blockedUsers: async () => (await api.get('/connections/blocked')).data,
+  unblockUser: async (userId: string) => (await api.delete(`/connections/block/${userId}`)).data,
   notifications: async () => (await api.get('/notifications')).data,
   conversations: async () => (await api.get('/conversations')).data,
   createConversation: async (peerId: string) => (await api.post('/conversations', { peerId })).data,
+  sendMessage: async (
+    conversationId: string,
+    payload: { content?: string; sharedPostId?: string },
+  ) => (await api.post(`/conversations/${conversationId}/messages`, payload)).data,
   usersMe: async () => (await api.get('/users/me')).data,
+  logout: async (refreshToken: string) => (await api.post('/auth/logout', { refreshToken })).data,
+  deleteMe: async () => (await api.delete('/users/me')).data,
   userById: async (id: string) => (await api.get(`/users/${id}`)).data,
   updateMe: async (payload: Record<string, unknown>) => (await api.patch('/users/me', payload)).data,
   usersSearch: async (q: string) => (await api.get('/users/search', { params: { q } })).data,
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,
   createPost: async (payload: { content: string; groupId?: string }) => (await api.post('/posts', payload)).data,
   postById: async (id: string) => (await api.get(`/posts/${id}`)).data,
+  reportPost: async (id: string, payload: { reason: string; details?: string }) =>
+    (await api.post(`/reports/posts/${id}`, payload)).data,
+  reportUser: async (id: string, payload: { reason: string; details?: string }) =>
+    (await api.post(`/reports/users/${id}`, payload)).data,
+  adminReports: async () => (await api.get('/admin/reports')).data,
+  updateReportStatus: async (id: string, status: 'OPEN' | 'REVIEWED' | 'RESOLVED') =>
+    (await api.patch(`/admin/reports/${id}/status`, { status })).data,
   submitApplication: async (payload: Record<string, unknown>) => (await api.post('/applications', payload)).data,
   mediaUploadUrl: async (payload: { fileName: string; mimeType: string; kind: string }) =>
     (await api.post('/media/upload-url', payload)).data,

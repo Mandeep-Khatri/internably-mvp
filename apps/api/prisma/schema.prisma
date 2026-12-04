@@ -35,6 +35,11 @@ enum NotificationType {
   ADMIN_UPDATE
 }
 
+enum MessageType {
+  TEXT
+  POST_SHARE
+}
+
 enum GroupType {
   SCHOOL
   CITY
@@ -54,6 +59,11 @@ model User {
   email              String               @unique
   username           String               @unique
   passwordHash       String
+  passwordChangedAt          DateTime?
+  passwordResetCodeHash      String?
+  passwordResetCodeExpiresAt DateTime?
+  passwordResetRequestedAt   DateTime?
+  passwordResetAttempts      Int                  @default(0)
   verificationTokenHash      String?      @unique
   verificationTokenExpiresAt DateTime?
   role               Role                 @default(USER)
@@ -63,6 +73,7 @@ model User {
   updatedAt          DateTime             @updatedAt
 
   profile            Profile?
+  emailVerificationCode EmailVerificationCode?
   refreshTokens      RefreshToken[]
   sentConnectionRequests     ConnectionRequest[] @relation("sentRequests")
   receivedConnectionRequests ConnectionRequest[] @relation("receivedRequests")
@@ -83,6 +94,26 @@ model User {
   mediaAssets        MediaAsset[]
   blocksInitiated    Block[]              @relation("blocksInitiated")
   blocksReceived     Block[]              @relation("blocksReceived")
+}
+
+model EmailVerificationCode {
+  userId      String   @id
+  codeHash    String
+  expiresAt   DateTime
+  requestedAt DateTime
+  attempts    Int      @default(0)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PendingEmailSignup {
+  email        String   @id
+  username     String
+  passwordHash String
+  attemptHash  String
+  codeHash     String
+  expiresAt    DateTime
+  requestedAt  DateTime
+  attempts     Int      @default(0)
 }
 
 model Profile {
@@ -227,8 +258,10 @@ model Post {
 
   author      User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
   group       Group?    @relation(fields: [groupId], references: [id], onDelete: SetNull)
-  comments    Comment[]
-  likes       Like[]
+  comments       Comment[]
+  likes          Like[]
+  sharedMessages Message[]
+  reports        Report[]
 
   @@index([authorId, createdAt])
   @@index([groupId, createdAt])
@@ -319,12 +352,17 @@ model Message {
   id             String       @id @default(cuid())
   conversationId String
   senderId       String
+  type           MessageType  @default(TEXT)
   content        String
+  sharedPostId   String?
   createdAt      DateTime     @default(now())
   readAt         DateTime?
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  sharedPost     Post?        @relation(fields: [sharedPostId], references: [id], onDelete: SetNull)
+
+  @@index([sharedPostId])
 }
 
 model Notification {
@@ -357,16 +395,24 @@ model PushDevice {
 }
 
 model Report {
-  id             String      @id @default(cuid())
+  id             String       @id @default(cuid())
   reporterId     String
   reportedUserId String?
   postId         String?
   reason         String
+  details        String?
   status         ReportStatus @default(OPEN)
-  createdAt      DateTime    @default(now())
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 
-  reporter       User        @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
-  reportedUser   User?       @relation("reportedUser", fields: [reportedUserId], references: [id], onDelete: SetNull)
+  reporter       User         @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser   User?        @relation("reportedUser", fields: [reportedUserId], references: [id], onDelete: SetNull)
+  post           Post?        @relation(fields: [postId], references: [id], onDelete: SetNull)
+
+  @@index([reporterId, status])
+  @@index([reportedUserId, status])
+  @@index([postId, status])
+  @@index([createdAt])
 }
 
 model MediaAsset {

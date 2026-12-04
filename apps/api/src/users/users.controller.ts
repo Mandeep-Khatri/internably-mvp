@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Patch, Query, Body, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UsersService } from './users.service';
@@ -19,9 +19,17 @@ export class UsersController {
     return this.usersService.updateMe(user.sub, dto);
   }
 
+  @Delete('me')
+  deleteMe(@CurrentUser() user: { sub: string }) {
+    return this.usersService.deleteMe(user.sub);
+  }
+
   @Get('search')
-  search(@Query() query: Record<string, string | undefined>) {
-    return this.usersService.search(query);
+  search(
+    @CurrentUser() user: { sub: string },
+    @Query() query: Record<string, string | undefined>,
+  ) {
+    return this.usersService.search(user.sub, query);
   }
 
   @Get('suggestions')

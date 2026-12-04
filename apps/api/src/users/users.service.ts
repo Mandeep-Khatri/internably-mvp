@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateMeDto } from './dto/users.dto';
 
@@ -82,31 +82,69 @@ export class UsersService {
     return this.me(userId);
   }
 
-  async search(query: Record<string, string | undefined>) {
+  async deleteMe(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true },
+    });
+
+    if (!user) {
+      return { success: true };
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.application.deleteMany({
+        where: {
+          OR: [{ userId }, { email: user.email }],
+        },
+      }),
+      this.prisma.user.delete({ where: { id: userId } }),
+    ]);
+
+    return { success: true };
+  }
+
+  async search(userId: string, query: Record<string, string | undefined>) {
     const q = query.q?.trim();
+    const terms = q ? q.split(/\s+/).filter(Boolean).slice(0, 5) : [];
+    const termFilters: Prisma.UserWhereInput[] = terms.map((term) => ({
+      OR: [
+        { username: { contains: term, mode: 'insensitive' } },
+        { profile: { is: { firstName: { contains: term, mode: 'insensitive' } } } },
+        { profile: { is: { lastName: { contains: term, mode: 'insensitive' } } } },
+        { profile: { is: { headline: { contains: term, mode: 'insensitive' } } } },
+        { profile: { is: { major: { contains: term, mode: 'insensitive' } } } },
+        { profile: { is: { school: { is: { name: { contains: term, mode: 'insensitive' } } } } } },
+      ],
+    }));
+
     const where: Prisma.UserWhereInput = {
+      id: { not: userId },
+      role: Role.USER,
       isApproved: true,
+      isVerified: true,
+      blocksInitiated: { none: { blockedId: userId } },
+      blocksReceived: { none: { blockerId: userId } },
       profile: {
         is: {
           major: query.major,
           city: query.city,
           graduationYear: query.graduationYear ? Number(query.graduationYear) : undefined,
           openToInternship: query.openToInternship === 'true' ? true : undefined,
-          openToNetwork: query.openToNetwork === 'true' ? true : undefined,
-          OR: q
-            ? [
-                { firstName: { contains: q, mode: 'insensitive' } },
-                { lastName: { contains: q, mode: 'insensitive' } },
-                { headline: { contains: q, mode: 'insensitive' } },
-              ]
-            : undefined,
+          openToNetwork: true,
         },
       },
+      AND: termFilters.length ? termFilters : undefined,
     };
 
     return this.prisma.user.findMany({
       where,
-      include: { profile: { include: { school: true, company: true } } },
+      select: {
+        id: true,
+        username: true,
+        profile: { include: { school: true, company: true } },
+      },
+      orderBy: { createdAt: 'desc' },
       take: 50,
     });
   }
@@ -144,6 +182,7 @@ export class UsersService {
     const overlapCandidates = await this.prisma.user.findMany({
       where: {
         id: { notIn: [...excludedUserIds] },
+        role: Role.USER,
         isApproved: true,
         isVerified: true,
         profile: { is: { openToNetwork: true } },
@@ -179,6 +218,7 @@ export class UsersService {
       const fallback = await this.prisma.user.findMany({
         where: {
           id: { notIn: [...new Set([...excludedUserIds, ...suggestions.map((u) => u.id)])] },
+          role: Role.USER,
           isApproved: true,
           isVerified: true,
           profile: { is: { openToNetwork: true } },

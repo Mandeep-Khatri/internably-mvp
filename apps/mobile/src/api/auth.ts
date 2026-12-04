@@ -5,9 +5,9 @@ export async function login(email: string, password: string) {
   return data;
 }
 
-export async function register(email: string, password: string) {
-  const { data } = await api.post('/auth/register', { email, password });
-  return data;
+export async function register(email: string, username: string, password: string) {
+  const { data } = await api.post('/auth/register', { email, username, password, verificationMethod: 'code' });
+  return data as { message?: string; signupAttempt?: string };
 }
 
 export async function googleLogin(idToken: string) {
@@ -15,9 +15,24 @@ export async function googleLogin(idToken: string) {
   return data;
 }
 
-export async function resendVerification(email: string) {
-  const { data } = await api.post('/auth/resend-verification', { email });
-  return data as { message?: string; verificationLink?: string };
+export async function resendVerificationCode(email: string, signupAttempt?: string) {
+  const { data } = await api.post('/auth/resend-verification-code', { email, signupAttempt });
+  return data as { message?: string };
+}
+
+export async function verifyEmailCode(email: string, code: string, signupAttempt?: string) {
+  const { data } = await api.post('/auth/verify-email-code', { email, code, signupAttempt });
+  return data as { message?: string };
+}
+
+export async function forgotPassword(email: string) {
+  const { data } = await api.post('/auth/forgot-password', { email });
+  return data as { message?: string };
+}
+
+export async function resetPassword(email: string, code: string, newPassword: string) {
+  const { data } = await api.post('/auth/reset-password', { email, code, newPassword });
+  return data as { message?: string };
 }
 
 export async function me() {

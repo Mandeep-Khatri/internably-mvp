@@ -7,8 +7,10 @@ import {
   LogoutDto,
   RefreshDto,
   RegisterDto,
+  ResendVerificationCodeDto,
   ResendVerificationDto,
   ResetPasswordDto,
+  VerifyEmailCodeDto,
   VerifyEmailDto,
 } from './dto/auth.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
@@ -36,6 +38,16 @@ export class AuthController {
   @Get('verify-email')
   verifyEmail(@Query() dto: VerifyEmailDto) {
     return this.authService.verifyEmail(dto.token);
+  }
+
+  @Post('verify-email-code')
+  verifyEmailCode(@Body() dto: VerifyEmailCodeDto) {
+    return this.authService.verifyEmailCode(dto.email, dto.code, dto.signupAttempt);
+  }
+
+  @Post('resend-verification-code')
+  resendVerificationCode(@Body() dto: ResendVerificationCodeDto) {
+    return this.authService.resendVerificationCode(dto.email, dto.signupAttempt);
   }
 
   @Post('refresh')

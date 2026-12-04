@@ -73,6 +73,7 @@ model User {
   updatedAt          DateTime             @updatedAt
 
   profile            Profile?
+  emailVerificationCode EmailVerificationCode?
   refreshTokens      RefreshToken[]
   sentConnectionRequests     ConnectionRequest[] @relation("sentRequests")
   receivedConnectionRequests ConnectionRequest[] @relation("receivedRequests")
@@ -93,6 +94,26 @@ model User {
   mediaAssets        MediaAsset[]
   blocksInitiated    Block[]              @relation("blocksInitiated")
   blocksReceived     Block[]              @relation("blocksReceived")
+}
+
+model EmailVerificationCode {
+  userId      String   @id
+  codeHash    String
+  expiresAt   DateTime
+  requestedAt DateTime
+  attempts    Int      @default(0)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PendingEmailSignup {
+  email        String   @id
+  username     String
+  passwordHash String
+  attemptHash  String
+  codeHash     String
+  expiresAt    DateTime
+  requestedAt  DateTime
+  attempts     Int      @default(0)
 }
 
 model Profile {

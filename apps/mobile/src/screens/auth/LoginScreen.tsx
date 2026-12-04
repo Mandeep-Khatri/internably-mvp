@@ -5,10 +5,10 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
-import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { z } from 'zod';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
-import { googleLogin, login, resendVerification } from '@/api/auth';
+import { googleLogin, login } from '@/api/auth';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
@@ -93,14 +93,11 @@ export default function LoginScreen() {
     },
   });
 
-  const resendMutation = useMutation({ mutationFn: resendVerification });
   const email = useWatch({ control, name: 'email' }).trim();
   const rejection = email === mutation.variables?.email.trim()
     ? getLoginRejectionMessage(mutation.error)
     : undefined;
   const needsVerification = rejection?.startsWith('Email not verified.');
-  const resendAppliesToEmail = resendMutation.variables === email;
-  const resendLink = resendAppliesToEmail ? resendMutation.data?.verificationLink : undefined;
 
   useEffect(() => {
     if (!isExpoGo && GoogleNative && googleWebClientId && googleIosClientId) {
@@ -218,38 +215,19 @@ export default function LoginScreen() {
 
       <Button
         title={mutation.isPending ? 'Logging In...' : 'Log In'}
-        onPress={handleSubmit((values) => {
-          resendMutation.reset();
-          mutation.mutate(values);
-        })}
+        onPress={handleSubmit((values) => mutation.mutate(values))}
         disabled={mutation.isPending}
       />
 
       {!!mutation.error && <Text style={styles.error}>{resolveErrorMessage(mutation.error)}</Text>}
       {needsVerification && (
-        <>
-          <Pressable
-            onPress={() => resendMutation.mutate(email)}
-            style={styles.recoveryWrap}
-            accessibilityRole="button"
-            disabled={resendMutation.isPending}
-          >
-            <Text style={styles.recoveryAction}>
-              {resendMutation.isPending ? 'Sending...' : 'Resend verification email'}
-            </Text>
-          </Pressable>
-          {resendAppliesToEmail && resendMutation.isSuccess && (
-            <Text style={styles.info}>{resendMutation.data.message ?? 'Verification email sent.'}</Text>
-          )}
-          {resendAppliesToEmail && resendMutation.isError && (
-            <Text style={styles.error}>{resolveErrorMessage(resendMutation.error)}</Text>
-          )}
-          {resendLink && (
-            <Pressable onPress={() => Linking.openURL(resendLink)}>
-              <Text style={styles.devLink}>Open verification link (dev)</Text>
-            </Pressable>
-          )}
-        </>
+        <Pressable
+          onPress={() => router.push({ pathname: '/(auth)/verify-email', params: { email } })}
+          style={styles.recoveryWrap}
+          accessibilityRole="link"
+        >
+          <Text style={styles.recoveryAction}>Verify your email</Text>
+        </Pressable>
       )}
 
       <Pressable
@@ -314,22 +292,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     fontWeight: '600',
-  },
-  info: {
-    color: '#186A3B',
-    marginTop: 8,
-    marginBottom: 4,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
-  },
-  devLink: {
-    color: '#0B61A4',
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '700',
-    textDecorationLine: 'underline',
-    marginBottom: spacing.sm,
   },
   social: {
     minHeight: 52,

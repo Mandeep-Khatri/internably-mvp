@@ -9,6 +9,18 @@ describe('AuthService', () => {
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    pendingEmailSignup: {
+      createMany: jest.fn(),
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
+    },
+    emailVerificationCode: {
+      createMany: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(),
     },
     refreshToken: {
       create: jest.fn(),
@@ -39,9 +51,91 @@ describe('AuthService', () => {
   });
 
   it('rejects a non-.edu email before creating an account', async () => {
-    await expect(service.register({ email: 'student@example.com', password: 'ExamplePassword123!' }))
+    await expect(service.register({ email: 'student@example.com', password: 'ExamplePassword123!', verificationMethod: 'code' }))
       .rejects.toThrow('valid .edu email address');
 
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(prisma.pendingEmailSignup.createMany).not.toHaveBeenCalled();
+  });
+
+  it('emails a code and creates the student account only after a matching code is submitted', async () => {
+    const email = 'student@example.edu';
+    const password = 'ExamplePassword123!';
+    const logs = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    prisma.user.findFirst.mockResolvedValue(null);
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.pendingEmailSignup.createMany.mockResolvedValue({ count: 1 });
+
+    const signup = await service.register({ email, username: 'StudentOne', password, verificationMethod: 'code' });
+    const signupAttempt = 'signupAttempt' in signup ? signup.signupAttempt! : '';
+    const code = logs.mock.calls.map(([value]) => String(value)).join(' ').match(/verification code is (\d{6})/)?.[1];
+    const pending = prisma.pendingEmailSignup.createMany.mock.calls[0][0].data;
+    expect(signup).toMatchObject({ requiresEmailVerification: true, requiresApproval: false });
+    expect(signup).not.toHaveProperty('userId');
+    expect(signup).not.toHaveProperty('code');
+    expect(signup).not.toHaveProperty('verificationLink');
+    expect(signupAttempt).toMatch(/^[a-f0-9]{64}$/);
+    expect(code).toMatch(/^\d{6}$/);
+    expect(pending.codeHash).not.toBe(code);
+    expect(pending.passwordHash).not.toBe(password);
+    expect(await bcrypt.compare(password, pending.passwordHash)).toBe(true);
+    expect(prisma.user.create).not.toHaveBeenCalled();
+
+    prisma.pendingEmailSignup.findUnique.mockResolvedValue(pending);
+    await expect(service.verifyEmailCode(email, code!, 'a'.repeat(64))).rejects.toThrow('Invalid or expired verification code');
+    const wrongCode = code === '000000' ? '111111' : '000000';
+    await expect(service.verifyEmailCode(email, wrongCode, signupAttempt)).rejects.toThrow('Invalid or expired verification code');
+    expect(prisma.pendingEmailSignup.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ email, attempts: { lt: 5 }, codeHash: pending.codeHash }),
+      data: { attempts: { increment: 1 } },
+    }));
+    expect(prisma.user.create).not.toHaveBeenCalled();
+
+    prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
+    prisma.pendingEmailSignup.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await expect(service.verifyEmailCode(email, code!, signupAttempt))
+      .resolves.toMatchObject({ message: 'Email verified and account created. You can now log in.' });
+    expect(prisma.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      email, username: 'studentone', passwordHash: pending.passwordHash, isApproved: true, isVerified: true,
+    }) });
+
+    await expect(service.verifyEmailCode(email, code!, signupAttempt)).rejects.toThrow('Invalid or expired verification code');
+    expect(prisma.user.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not create an account with an expired signup code or after five failed attempts', async () => {
+    const email = 'student@example.edu';
+    const attempt = 'b'.repeat(64);
+    const attemptHash = crypto.createHash('sha256').update(attempt).digest('hex');
+    prisma.pendingEmailSignup.findUnique
+      .mockResolvedValueOnce({ attemptHash, expiresAt: new Date(Date.now() - 1000), attempts: 0 })
+      .mockResolvedValueOnce({ attemptHash, expiresAt: new Date(Date.now() + 60_000), attempts: 5 });
+
+    await expect(service.verifyEmailCode(email, '123456', attempt)).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, '123456', attempt)).rejects.toThrow('Invalid or expired verification code');
+    expect(prisma.pendingEmailSignup.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it('resends a signup code only for the same pending attempt and after the cooldown', async () => {
+    const email = 'student@example.edu';
+    const attempt = 'c'.repeat(64);
+    const logs = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    prisma.pendingEmailSignup.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+
+    const first = await service.resendVerificationCode(email, attempt);
+    expect(logs).not.toHaveBeenCalled();
+    const second = await service.resendVerificationCode(email, attempt);
+    expect(first).toEqual(second);
+    expect(prisma.pendingEmailSignup.updateMany).toHaveBeenCalledWith({
+      where: {
+        email,
+        attemptHash: crypto.createHash('sha256').update(attempt).digest('hex'),
+        requestedAt: { lte: expect.any(Date) },
+      },
+      data: expect.objectContaining({ attempts: 0, codeHash: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+    });
+    expect(logs.mock.calls.map(([value]) => String(value)).join(' ')).toMatch(/verification code is \d{6}/);
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
@@ -75,7 +169,10 @@ describe('AuthService', () => {
     await expect(service.login(credentials)).rejects.toThrow('Email not verified');
     expect(jwtService.signAsync).not.toHaveBeenCalled();
 
-    const token = new URL(registration.verificationLink!).searchParams.get('token')!;
+    if (!('verificationLink' in registration) || !registration.verificationLink) {
+      throw new Error('Expected a verification link for a legacy signup');
+    }
+    const token = new URL(registration.verificationLink).searchParams.get('token')!;
     await service.verifyEmail(token);
 
     expect(user).toMatchObject({ isVerified: true, isApproved: true });

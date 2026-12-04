@@ -44,10 +44,10 @@ function resolveErrorMessage(error: unknown) {
   return message ?? 'Unable to sign in. Please try again.';
 }
 
-function isEmailVerificationRequired(error: unknown) {
-  if (!isAxiosError<{ message?: string }>(error) || error.response?.status !== 401) return false;
+function getLoginRejectionMessage(error: unknown) {
+  if (!isAxiosError<{ message?: unknown }>(error) || error.response?.status !== 401) return;
   const message = error.response.data?.message;
-  return typeof message === 'string' && message.startsWith('Email not verified.');
+  if (typeof message === 'string') return message;
 }
 
 export default function LoginScreen() {
@@ -95,8 +95,11 @@ export default function LoginScreen() {
 
   const resendMutation = useMutation({ mutationFn: resendVerification });
   const email = useWatch({ control, name: 'email' }).trim();
-  const needsVerification =
-    email === mutation.variables?.email.trim() && isEmailVerificationRequired(mutation.error);
+  const rejection = email === mutation.variables?.email.trim()
+    ? getLoginRejectionMessage(mutation.error)
+    : undefined;
+  const needsVerification = rejection?.startsWith('Email not verified.');
+  const needsApproval = rejection === 'Application not approved yet';
   const resendAppliesToEmail = resendMutation.variables === email;
   const resendLink = resendAppliesToEmail ? resendMutation.data?.verificationLink : undefined;
 
@@ -223,15 +226,24 @@ export default function LoginScreen() {
       />
 
       {!!mutation.error && <Text style={styles.error}>{resolveErrorMessage(mutation.error)}</Text>}
+      {needsApproval && (
+        <Pressable
+          onPress={() => router.push('/(auth)/apply')}
+          style={styles.recoveryWrap}
+          accessibilityRole="link"
+        >
+          <Text style={styles.recoveryAction}>Haven’t applied yet? Apply to join</Text>
+        </Pressable>
+      )}
       {needsVerification && (
         <>
           <Pressable
             onPress={() => resendMutation.mutate(email)}
-            style={styles.resendWrap}
+            style={styles.recoveryWrap}
             accessibilityRole="button"
             disabled={resendMutation.isPending}
           >
-            <Text style={styles.resend}>
+            <Text style={styles.recoveryAction}>
               {resendMutation.isPending ? 'Sending...' : 'Resend verification email'}
             </Text>
           </Pressable>
@@ -289,7 +301,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
     marginBottom: spacing.md,
   },
-  resendWrap: {
+  recoveryWrap: {
     alignSelf: 'flex-start',
     marginTop: 8,
   },
@@ -299,7 +311,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '700',
   },
-  resend: {
+  recoveryAction: {
     color: '#0C8A46',
     fontSize: 15,
     lineHeight: 20,

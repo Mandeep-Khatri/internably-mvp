@@ -119,15 +119,9 @@ export default function SignUpScreen() {
         style={styles.mainButton}
       />
 
-      <Pressable onPress={() => router.push('/(auth)/apply')}>
-        <Text style={styles.join}>
-          Already created account? <Text style={styles.joinBase}>Apply to join</Text>
-        </Text>
-      </Pressable>
-
-      <Pressable onPress={() => router.push('/(auth)/sign-in')}>
-        <Text style={styles.apply}>
-          Already verified? <Text style={styles.joinBase}>Sign In</Text>
+      <Pressable onPress={() => router.dismissTo('/(auth)/sign-in')} accessibilityRole="link" hitSlop={8}>
+        <Text style={styles.loginPrompt}>
+          Already created account? <Text style={styles.loginLink}>Login</Text>
         </Text>
       </Pressable>
     </ScreenContainer>
@@ -161,25 +155,17 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     marginBottom: spacing.md,
   },
-  join: {
+  loginPrompt: {
     textAlign: 'center',
-    color: colors.primary,
+    color: '#2E2A36',
     fontSize: 16,
     lineHeight: 22,
-    fontWeight: '800',
+    fontWeight: '700',
     marginTop: 4,
   },
-  joinBase: {
-    color: '#2E2A36',
-    fontWeight: '700',
-  },
-  apply: {
-    textAlign: 'center',
-    color: '#2E2A36',
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
-    marginTop: 8,
+  loginLink: {
+    color: colors.primary,
+    fontWeight: '800',
   },
   error: {
     color: '#B42318',

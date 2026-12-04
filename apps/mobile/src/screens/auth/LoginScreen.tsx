@@ -1,9 +1,10 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { useMutation } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { Controller, useForm } from 'react-hook-form';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { z } from 'zod';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
@@ -43,11 +44,15 @@ function resolveErrorMessage(error: unknown) {
   return message ?? 'Unable to sign in. Please try again.';
 }
 
+function isEmailVerificationRequired(error: unknown) {
+  if (!isAxiosError<{ message?: string }>(error) || error.response?.status !== 401) return false;
+  const message = error.response.data?.message;
+  return typeof message === 'string' && message.startsWith('Email not verified.');
+}
+
 export default function LoginScreen() {
   const setTokens = useAuthStore((s) => s.setTokens);
   const [googleError, setGoogleError] = useState<string | null>(null);
-  const [resendMessage, setResendMessage] = useState<string | null>(null);
-  const [resendLink, setResendLink] = useState<string | null>(null);
   const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
   const googleConfig = Constants.expoConfig?.extra as
     | { googleWebClientId?: string; googleIosClientId?: string }
@@ -88,17 +93,12 @@ export default function LoginScreen() {
     },
   });
 
-  const resendMutation = useMutation({
-    mutationFn: async (email: string) => resendVerification(email),
-    onSuccess: (data) => {
-      setResendMessage(data.message ?? 'Verification email sent.');
-      setResendLink(data.verificationLink ?? null);
-    },
-    onError: (error: unknown) => {
-      setResendMessage(resolveErrorMessage(error));
-      setResendLink(null);
-    },
-  });
+  const resendMutation = useMutation({ mutationFn: resendVerification });
+  const email = useWatch({ control, name: 'email' }).trim();
+  const needsVerification =
+    email === mutation.variables?.email.trim() && isEmailVerificationRequired(mutation.error);
+  const resendAppliesToEmail = resendMutation.variables === email;
+  const resendLink = resendAppliesToEmail ? resendMutation.data?.verificationLink : undefined;
 
   useEffect(() => {
     if (!isExpoGo && GoogleNative && googleWebClientId && googleIosClientId) {
@@ -164,17 +164,6 @@ export default function LoginScreen() {
     }
   }
 
-  function handleResendVerification() {
-    setResendMessage(null);
-    setResendLink(null);
-    const email = getValues('email')?.trim();
-    if (!email) {
-      setResendMessage('Enter your .edu email first, then tap resend verification.');
-      return;
-    }
-    resendMutation.mutate(email);
-  }
-
   function handleForgotPassword() {
     const email = getValues('email')?.trim();
     router.push({
@@ -220,29 +209,44 @@ export default function LoginScreen() {
         )}
       />
 
-      <View style={styles.linksRow}>
-        <Pressable onPress={handleForgotPassword} style={styles.forgotWrap}>
-          <Text style={styles.forgot}>Forgot password?</Text>
-        </Pressable>
-        <Pressable onPress={handleResendVerification} style={styles.resendWrap}>
-          <Text style={styles.resend}>
-            {resendMutation.isPending ? 'Sending...' : 'Resend verification'}
-          </Text>
-        </Pressable>
-      </View>
+      <Pressable onPress={handleForgotPassword} style={styles.forgotWrap} accessibilityRole="link">
+        <Text style={styles.forgot}>Forgot password?</Text>
+      </Pressable>
 
       <Button
         title={mutation.isPending ? 'Logging In...' : 'Log In'}
-        onPress={handleSubmit((values) => mutation.mutate(values))}
+        onPress={handleSubmit((values) => {
+          resendMutation.reset();
+          mutation.mutate(values);
+        })}
         disabled={mutation.isPending}
       />
 
       {!!mutation.error && <Text style={styles.error}>{resolveErrorMessage(mutation.error)}</Text>}
-      {!!resendMessage && <Text style={styles.info}>{resendMessage}</Text>}
-      {!!resendLink && (
-        <Pressable onPress={() => Linking.openURL(resendLink)}>
-          <Text style={styles.devLink}>Open verification link (dev)</Text>
-        </Pressable>
+      {needsVerification && (
+        <>
+          <Pressable
+            onPress={() => resendMutation.mutate(email)}
+            style={styles.resendWrap}
+            accessibilityRole="button"
+            disabled={resendMutation.isPending}
+          >
+            <Text style={styles.resend}>
+              {resendMutation.isPending ? 'Sending...' : 'Resend verification email'}
+            </Text>
+          </Pressable>
+          {resendAppliesToEmail && resendMutation.isSuccess && (
+            <Text style={styles.info}>{resendMutation.data.message ?? 'Verification email sent.'}</Text>
+          )}
+          {resendAppliesToEmail && resendMutation.isError && (
+            <Text style={styles.error}>{resolveErrorMessage(resendMutation.error)}</Text>
+          )}
+          {resendLink && (
+            <Pressable onPress={() => Linking.openURL(resendLink)}>
+              <Text style={styles.devLink}>Open verification link (dev)</Text>
+            </Pressable>
+          )}
+        </>
       )}
 
       <Pressable
@@ -281,17 +285,13 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   forgotWrap: {
-    alignItems: 'flex-start',
-  },
-  linksRow: {
+    alignSelf: 'flex-start',
     marginTop: 2,
     marginBottom: spacing.md,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
   },
   resendWrap: {
-    alignItems: 'flex-end',
+    alignSelf: 'flex-start',
+    marginTop: 8,
   },
   forgot: {
     color: colors.primary,

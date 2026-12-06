@@ -1,148 +1,227 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import React, { useMemo, useState } from 'react';
-import { FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Button, colors, spacing } from '@internably/ui/src';
+import React, { useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+
+type ChatUser = {
+  id?: string;
+  username?: string | null;
+  profile?: {
+    firstName?: string | null;
+    lastName?: string | null;
+    avatarUrl?: string | null;
+  } | null;
+};
 
 type ChatMessage = {
   id: string;
   type?: 'TEXT' | 'POST_SHARE';
   content: string;
   createdAt?: string;
-  sender?: {
-    profile?: {
-      firstName?: string | null;
-      lastName?: string | null;
-    };
-  };
+  senderId?: string;
+  sender?: ChatUser | null;
   sharedPost?: {
     id: string;
     content: string;
     imageUrl?: string | null;
-    author?: {
-      profile?: {
-        firstName?: string | null;
-        lastName?: string | null;
-      } | null;
-    } | null;
+    author?: ChatUser | null;
   } | null;
 };
 
-function senderName(message: ChatMessage) {
-  const first = message.sender?.profile?.firstName?.trim() ?? '';
-  const last = message.sender?.profile?.lastName?.trim() ?? '';
-  return `${first} ${last}`.trim() || 'Member';
+type Conversation = { id: string; members?: Array<{ user?: ChatUser | null }> };
+const AVATAR_SIZE = 30;
+const ANCHOR = { minIndexForVisible: 0, autoscrollToTopThreshold: 64 };
+
+function displayName(user?: ChatUser | null) {
+  const first = user?.profile?.firstName?.trim() ?? '';
+  const last = user?.profile?.lastName?.trim() ?? '';
+  return [first, last].filter(Boolean).join(' ') || user?.username?.trim();
 }
 
-function postAuthorName(message: ChatMessage) {
-  const first = message.sharedPost?.author?.profile?.firstName?.trim() ?? '';
-  const last = message.sharedPost?.author?.profile?.lastName?.trim() ?? '';
-  return `${first} ${last}`.trim() || 'Internably Member';
+function senderId(message?: ChatMessage) {
+  return message?.senderId ?? message?.sender?.id;
+}
+
+function readDate(value?: string) {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 export default function ChatScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const conversationId = String(id);
+  const { id } = useLocalSearchParams<{ id?: string }>();
+  const conversationId = typeof id === 'string' ? id : '';
   const [content, setContent] = useState('');
+  const list = useRef<FlatList<ChatMessage>>(null);
   const qc = useQueryClient();
-
+  const queryKey = ['messages', conversationId];
+  const me = useQuery<{ id: string }>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
+  const conversations = useQuery<Conversation[]>({ queryKey: ['conversations'], queryFn: ResourcesApi.conversations });
   const query = useQuery<ChatMessage[]>({
-    queryKey: ['messages', conversationId],
-    queryFn: async () => (await api.get(`/conversations/${conversationId}/messages`)).data,
+    queryKey,
+    queryFn: async () => (await api.get('/conversations/' + conversationId + '/messages')).data,
     enabled: !!conversationId,
+    refetchOnMount: 'always',
   });
+  const meId = me.data?.id;
 
   const sendMutation = useMutation({
-    mutationFn: async () => api.post(`/conversations/${conversationId}/messages`, { content: content.trim() }),
-    onSuccess: async () => {
-      setContent('');
-      await qc.invalidateQueries({ queryKey: ['messages', conversationId] });
-      await qc.invalidateQueries({ queryKey: ['conversations'] });
+    mutationFn: async (text: string) => (await api.post<ChatMessage>(
+      '/conversations/' + conversationId + '/messages',
+      { content: text },
+    )).data,
+    onSuccess: (message, sentText) => {
+      setContent((draft) => draft.trim() === sentText ? '' : draft);
+      qc.setQueryData<ChatMessage[]>(queryKey, (current) => {
+        if (!current || current.some((entry) => entry.id === message.id)) return current;
+        return [...current, message];
+      });
+      list.current?.scrollToOffset({ offset: 0, animated: true });
+      void qc.invalidateQueries({ queryKey });
+      void qc.invalidateQueries({ queryKey: ['conversations'] });
     },
   });
 
-  const reversed = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
+  // The API is oldest-first. Offset zero of the inverted list is the latest message at the bottom.
+  const newestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
+  const peer = meId
+    ? conversations.data?.find((item) => item.id === conversationId)?.members
+        ?.find(({ user }) => user?.id && user.id !== meId)?.user
+      ?? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.sender
+    : undefined;
+  const peerName = displayName(peer);
+  const loading = !!conversationId && (me.isPending || query.isPending);
+  const unavailable = !conversationId || me.isError || query.isError;
+  const trimmed = content.trim();
+  const composerReady = Boolean(conversationId && meId && query.data);
+  const canSend = composerReady && Boolean(trimmed) && !sendMutation.isPending;
 
   return (
-    <ScreenContainer noPadding>
+    <ScreenContainer noPadding scroll={false}>
       <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
-          accessibilityRole="button"
-          accessibilityLabel="Go back"
-          hitSlop={12}
-        >
-          <Text style={styles.back}>Back</Text>
+        <Pressable style={styles.back} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Go back" hitSlop={6}>
+          <Feather name="arrow-left" color={colors.text} size={22} />
         </Pressable>
-        <Text style={styles.headerTitle}>Conversation</Text>
+        {!!peerName && <Avatar name={peerName} uri={peer?.profile?.avatarUrl} size={34} />}
+        <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{peerName || 'Conversation'}</Text>
       </View>
 
-      <FlatList
-        data={reversed}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        renderItem={({ item }) => {
-          const sharedPost = item.sharedPost;
-          return (
-            <View style={styles.messageCard}>
-              <Text style={styles.sender}>{senderName(item)}</Text>
-              {item.type === 'POST_SHARE' ? (
-                sharedPost ? (
-                  <Pressable
-                    style={styles.sharedPost}
-                    onPress={() => router.push(`/posts/${sharedPost.id}`)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Open shared post"
-                  >
-                    {!!sharedPost.imageUrl && (
-                      <Image
-                        source={{ uri: sharedPost.imageUrl }}
-                        style={styles.sharedPostImage}
-                      />
-                    )}
-                    <Text style={styles.sharedPostLabel}>Shared post</Text>
-                    <Text style={styles.sharedPostAuthor}>{postAuthorName(item)}</Text>
-                    <Text numberOfLines={3} style={styles.sharedPostContent}>
-                      {sharedPost.content}
-                    </Text>
-                    <Text style={styles.openPost}>Open post</Text>
-                  </Pressable>
-                ) : (
-                  <View style={styles.unavailablePost}>
-                    <Text style={styles.unavailableTitle}>Post unavailable</Text>
-                    <Text style={styles.unavailableBody}>
-                      This post may have been deleted.
-                    </Text>
+      {meId && newestFirst.length > 0 ? (
+        <FlatList
+          key={conversationId}
+          ref={list}
+          style={styles.thread}
+          data={newestFirst}
+          inverted
+          maintainVisibleContentPosition={ANCHOR}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          renderItem={({ item, index }) => {
+            const mine = senderId(item) === meId;
+            const date = readDate(item.createdAt);
+            const older = newestFirst[index + 1];
+            const olderDate = readDate(older?.createdAt);
+            const showDay = date && date.toDateString() !== olderDate?.toDateString();
+            const firstInGroup = !older || showDay || senderId(item) !== senderId(older);
+            const name = displayName(item.sender) || peerName || 'Member';
+            const sharedPost = item.sharedPost;
+            return (
+              <View>
+                {!!showDay && (
+                  <View style={styles.dayRow}>
+                    <View style={styles.divider} />
+                    <Text style={styles.day}>{date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</Text>
+                    <View style={styles.divider} />
                   </View>
-                )
-              ) : (
-                <Text style={styles.body}>{item.content}</Text>
-              )}
-            </View>
-          );
-        }}
-      />
-
-      <View style={styles.composer}>
-        <TextInput
-          value={content}
-          onChangeText={setContent}
-          placeholder="Type your message..."
-          placeholderTextColor="#7A7469"
-          style={styles.input}
-          multiline
-        />
-        <Button
-          title={sendMutation.isPending ? 'Sending...' : 'Send'}
-          onPress={() => {
-            if (!content.trim()) return;
-            sendMutation.mutate();
+                )}
+                <View style={[styles.messageRow, mine ? styles.outgoingRow : styles.incomingRow]}>
+                  {!mine && (
+                    <View style={styles.avatarSlot}>
+                      {firstInGroup && <Avatar name={name} uri={item.sender?.profile?.avatarUrl} size={AVATAR_SIZE} />}
+                    </View>
+                  )}
+                  <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
+                    <View style={[styles.bubble, mine ? styles.outgoingBubble : styles.incomingBubble, item.type === 'POST_SHARE' && styles.shareBubble]}>
+                      {item.type === 'POST_SHARE' ? (
+                        sharedPost ? (
+                          <Pressable
+                            style={styles.sharedPost}
+                            onPress={() => router.push('/posts/' + sharedPost.id)}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open shared post"
+                          >
+                            {!!sharedPost.imageUrl && (
+                              <Image source={{ uri: sharedPost.imageUrl }} style={styles.sharedPostImage} />
+                            )}
+                            <Text style={styles.sharedPostLabel}>Shared post</Text>
+                            <Text style={styles.sharedPostAuthor} numberOfLines={1}>{displayName(sharedPost.author) || 'Internably Member'}</Text>
+                            <Text style={styles.sharedPostContent} numberOfLines={3}>{sharedPost.content}</Text>
+                          </Pressable>
+                        ) : (
+                          <View style={styles.sharedPost}>
+                            <Text style={styles.sharedPostAuthor}>Post unavailable</Text>
+                            <Text style={styles.sharedPostContent}>This post may have been deleted.</Text>
+                          </View>
+                        )
+                      ) : <Text selectable style={styles.body}>{item.content}</Text>}
+                    </View>
+                    {!!date && <Text style={styles.time}>{date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</Text>}
+                  </View>
+                </View>
+              </View>
+            );
           }}
-          disabled={sendMutation.isPending}
-          style={styles.sendBtn}
         />
+      ) : (
+        <View style={styles.empty}>
+          {loading ? <ActivityIndicator color={colors.primary} /> : (
+            <>
+              <Feather name="message-circle" size={24} color={colors.muted} />
+              <Text style={styles.emptyText}>{unavailable ? 'Couldn’t load this conversation.' : 'Say hello to start the conversation.'}</Text>
+              {unavailable && !!conversationId && (
+                <Pressable accessibilityRole="button" onPress={() => { void me.refetch(); void query.refetch(); }} hitSlop={8}>
+                  <Text style={styles.retry}>Try again</Text>
+                </Pressable>
+              )}
+            </>
+          )}
+        </View>
+      )}
+
+      <View style={styles.footer}>
+        {sendMutation.isError && <Text accessibilityLiveRegion="polite" style={styles.sendError}>Message wasn’t sent. Try again.</Text>}
+        <View style={styles.composer}>
+          <TextInput
+            value={content}
+            onChangeText={setContent}
+            accessibilityLabel="Write a message"
+            placeholder="Write a message…"
+            placeholderTextColor={colors.muted}
+            editable={composerReady}
+            style={styles.input}
+            maxLength={4000}
+            multiline
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={sendMutation.isPending ? 'Sending message' : 'Send message'}
+            accessibilityState={{ disabled: !canSend }}
+            disabled={!canSend}
+            onPress={() => { if (canSend) sendMutation.mutate(trimmed); }}
+            style={({ pressed }) => [styles.send, !canSend && styles.sendDisabled, pressed && styles.sendPressed]}
+          >
+            {sendMutation.isPending ? <ActivityIndicator size="small" color={colors.primary} /> : (
+              <Feather name="arrow-up" size={21} color={canSend ? colors.surface : colors.muted} />
+            )}
+          </Pressable>
+        </View>
       </View>
     </ScreenContainer>
   );
@@ -150,140 +229,59 @@ export default function ChatScreen() {
 
 const styles = StyleSheet.create({
   header: {
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E0D6',
-    backgroundColor: colors.background,
     flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
     gap: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    backgroundColor: colors.card,
   },
-  back: {
-    color: colors.primary,
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: '700',
-  },
-  headerTitle: {
-    color: colors.text,
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-  },
-  listContent: {
-    padding: spacing.md,
-    paddingBottom: 130,
-  },
-  messageCard: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E0D6',
-    borderRadius: 14,
-    padding: spacing.md,
-    marginBottom: spacing.sm,
-  },
-  sender: {
-    color: colors.text,
-    fontWeight: '800',
-    marginBottom: 4,
-  },
-  body: {
-    color: '#222222',
-    fontSize: 15,
-    lineHeight: 21,
-  },
-  sharedPost: {
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#D9D2C5',
-    borderRadius: 12,
-    backgroundColor: colors.background,
-    padding: spacing.sm,
-  },
-  sharedPostImage: {
-    width: '100%',
-    height: 150,
-    borderRadius: 9,
-    marginBottom: spacing.sm,
-    backgroundColor: '#E8E2D7',
-  },
-  sharedPostLabel: {
-    color: colors.primary,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '800',
-    textTransform: 'uppercase',
-  },
-  sharedPostAuthor: {
-    color: colors.text,
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '800',
-    marginTop: 2,
-  },
-  sharedPostContent: {
-    color: '#393631',
-    fontSize: 14,
-    lineHeight: 20,
-    marginTop: 4,
-  },
-  openPost: {
-    color: colors.primary,
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '800',
-    marginTop: spacing.sm,
-  },
-  unavailablePost: {
-    borderWidth: 1,
-    borderColor: '#D9D2C5',
-    borderRadius: 12,
-    backgroundColor: colors.background,
-    padding: spacing.md,
-  },
-  unavailableTitle: {
-    color: colors.text,
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '800',
-  },
-  unavailableBody: {
-    color: colors.muted,
-    fontSize: 13,
-    lineHeight: 18,
-    marginTop: 2,
-  },
-  composer: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    padding: spacing.md,
-    borderTopWidth: 1,
-    borderTopColor: '#E5E0D6',
-    backgroundColor: colors.background,
-    flexDirection: 'row',
-    gap: spacing.sm,
-    alignItems: 'flex-end',
-  },
+  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerTitle: { flex: 1, color: colors.text, fontSize: 17, lineHeight: 23, fontWeight: '700' },
+  thread: { flex: 1, backgroundColor: colors.card },
+  listContent: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  dayRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm, marginBottom: spacing.md },
+  divider: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
+  day: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  messageRow: { flexDirection: 'row', gap: spacing.xs, alignItems: 'flex-start', marginBottom: spacing.sm },
+  incomingRow: { justifyContent: 'flex-start' },
+  outgoingRow: { justifyContent: 'flex-end' },
+  avatarSlot: { width: AVATAR_SIZE, paddingTop: 2 },
+  messageCol: { maxWidth: '80%', minWidth: 0, flexShrink: 1 },
+  incomingCol: { alignItems: 'flex-start' },
+  outgoingCol: { alignItems: 'flex-end' },
+  bubble: { maxWidth: '100%', borderRadius: 17, paddingHorizontal: 13, paddingVertical: 9 },
+  incomingBubble: { backgroundColor: '#F0EDE5', borderTopLeftRadius: 6 },
+  outgoingBubble: { backgroundColor: '#DDEFD8', borderTopRightRadius: 6 },
+  shareBubble: { paddingHorizontal: 4, paddingVertical: 4 },
+  body: { color: '#1F2420', fontSize: 15, lineHeight: 21 },
+  time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 3, marginHorizontal: 3 },
+  sharedPost: { backgroundColor: colors.card, padding: spacing.sm, borderRadius: radius.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
+  sharedPostImage: { width: '100%', height: 106, borderRadius: 6, marginBottom: spacing.xs, backgroundColor: colors.background },
+  sharedPostLabel: { color: colors.primary, fontSize: 12, lineHeight: 17, fontWeight: '600' },
+  sharedPostAuthor: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700', marginTop: 2 },
+  sharedPostContent: { color: colors.muted, fontSize: 13, lineHeight: 18, marginTop: 3 },
+  empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.md, gap: spacing.xs, backgroundColor: colors.card },
+  emptyText: { color: colors.muted, fontSize: 14, textAlign: 'center' },
+  retry: { color: colors.primary, fontSize: 14, fontWeight: '600', marginTop: spacing.sm },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },
+  composer: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   input: {
     flex: 1,
-    minHeight: 48,
-    maxHeight: 120,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#DAD3C8',
-    backgroundColor: '#FFFFFF',
+    minHeight: 42,
+    maxHeight: 108,
+    borderRadius: radius.lg,
+    backgroundColor: '#F0EDE5',
     paddingHorizontal: spacing.md,
     paddingVertical: 10,
-    color: '#1E1E1E',
+    color: colors.text,
     fontSize: 15,
     lineHeight: 20,
-    textAlignVertical: 'top',
   },
-  sendBtn: {
-    minWidth: 92,
-  },
+  send: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  sendDisabled: { backgroundColor: '#E9E5DD' },
+  sendPressed: { opacity: 0.8 },
+  sendError: { color: '#A12F2F', fontSize: 13, paddingTop: spacing.xs, paddingHorizontal: spacing.md },
 });

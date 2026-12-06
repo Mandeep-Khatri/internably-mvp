@@ -5,6 +5,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import AdultEligibilityCheckbox from './AdultEligibilityCheckbox';
 
 export default function ApplyScreen() {
   const [firstName, setFirstName] = useState('');
@@ -15,10 +16,11 @@ export default function ApplyScreen() {
   const [major, setMajor] = useState('');
   const [city, setCity] = useState('');
   const [internshipCompany, setInternshipCompany] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (confirmed: true) =>
       ResourcesApi.submitApplication({
         firstName,
         lastName,
@@ -28,6 +30,7 @@ export default function ApplyScreen() {
         major,
         city,
         internshipCompany,
+        ageConfirmed: confirmed,
       }),
     onSuccess: () => {
       setError(null);
@@ -57,12 +60,23 @@ export default function ApplyScreen() {
       <Input placeholder="Major" value={major} onChangeText={setMajor} />
       <Input placeholder="City" value={city} onChangeText={setCity} />
       <Input placeholder="Internship/Company (optional)" value={internshipCompany} onChangeText={setInternshipCompany} />
+      <AdultEligibilityCheckbox
+        checked={ageConfirmed}
+        onChange={(value) => { setAgeConfirmed(value); setError(null); }}
+        disabled={mutation.isPending}
+      />
 
       {!!error && <Text style={styles.error}>{error}</Text>}
 
       <Button
         title={mutation.isPending ? 'Submitting...' : 'Submit Application'}
-        onPress={() => mutation.mutate()}
+        onPress={() => {
+          if (!ageConfirmed) {
+            setError('Confirm that you are 18 years old or older to apply.');
+            return;
+          }
+          mutation.mutate(ageConfirmed);
+        }}
         disabled={mutation.isPending}
         style={styles.button}
       />

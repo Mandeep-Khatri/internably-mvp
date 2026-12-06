@@ -1,5 +1,5 @@
 import { ApplicationStatus } from '@prisma/client';
-import { IsEmail, IsEnum, IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
+import { IsBoolean, IsEmail, IsEnum, IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
 
 export class SubmitApplicationDto {
   @IsString() firstName!: string;
@@ -12,6 +12,7 @@ export class SubmitApplicationDto {
   @IsString() city!: string;
   @IsOptional() @IsUrl() linkedinUrl?: string;
   @IsOptional() @IsString() proofOfEnrollmentUrl?: string;
+  @IsOptional() @IsBoolean() ageConfirmed?: boolean;
 }
 
 export class ReviewApplicationDto {

@@ -8,6 +8,7 @@ import { register } from '@/api/auth';
 import { useSignupVerificationStore } from '@/store/signup-verification-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
+import AdultEligibilityCheckbox from './AdultEligibilityCheckbox';
 
 const STUDENT_ONLY_MESSAGE = 'Internably is currently available only for students with a valid .edu email address.';
 
@@ -30,17 +31,18 @@ export default function SignUpScreen() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const setAttempt = useSignupVerificationStore((state) => state.setAttempt);
 
   const mutation = useMutation({
-    mutationFn: (payload: { email: string; username: string; password: string }) =>
-      register(payload.email, payload.username, payload.password),
+    mutationFn: (payload: { email: string; username: string; password: string; ageConfirmed: true }) =>
+      register(payload.email, payload.username, payload.password, payload.ageConfirmed),
     onSuccess: (data, payload) => {
       setPassword('');
       setConfirmPassword('');
       if (data.signupAttempt) {
-        setAttempt({ email: payload.email, id: data.signupAttempt });
+        setAttempt({ email: payload.email, id: data.signupAttempt, ageConfirmed: payload.ageConfirmed });
         router.push({ pathname: '/(auth)/verify-email', params: { email: payload.email, signup: '1' } });
       }
     },
@@ -73,6 +75,11 @@ export default function SignUpScreen() {
   function onCreateAccount() {
     setFormError(null);
 
+    if (!ageConfirmed) {
+      setFormError('Confirm that you are 18 years old or older to create an account.');
+      return;
+    }
+
     if (!isEduEmail(normalizedEmail)) {
       setFormError(STUDENT_ONLY_MESSAGE);
       return;
@@ -93,7 +100,7 @@ export default function SignUpScreen() {
       return;
     }
 
-    mutation.mutate({ email: normalizedEmail, username: username.trim(), password });
+    mutation.mutate({ email: normalizedEmail, username: username.trim(), password, ageConfirmed });
   }
 
   return (
@@ -126,6 +133,11 @@ export default function SignUpScreen() {
       <Input placeholder="Username" autoCapitalize="none" value={username} onChangeText={setUsername} />
       <Input placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
       <Input placeholder="Confirm Password" secureTextEntry value={confirmPassword} onChangeText={setConfirmPassword} />
+      <AdultEligibilityCheckbox
+        checked={ageConfirmed}
+        onChange={(value) => { setAgeConfirmed(value); setFormError(null); }}
+        disabled={mutation.isPending || !!signupAttempt}
+      />
 
       {!!signupError && <Text style={styles.error}>{signupError}</Text>}
       {!!successMessage && <Text style={styles.success}>{successMessage}</Text>}

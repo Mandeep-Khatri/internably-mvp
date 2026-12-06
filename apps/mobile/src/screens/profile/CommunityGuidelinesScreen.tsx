@@ -80,11 +80,11 @@ export default function CommunityGuidelinesScreen() {
         </View>
       </View>
 
-      <Text style={styles.updated}>Last updated: November 6, 2026</Text>
+      <Text style={styles.updated}>Last updated: December 5, 2026</Text>
 
       <GuidelineSection title="1. Who can use Internably">
         <Body>
-          You must be at least 16 years old to use Internably. Provide accurate
+          You must be at least 18 years old to use Internably. Provide accurate
           information about yourself, your school, and your experience. Do not
           create an account for someone else or pretend to be another person,
           school, employer, or organization.

@@ -1,7 +1,7 @@
 # Internably Terms of Use
 
 **Effective date:** November 5, 2026  
-**Last updated:** November 5, 2026
+**Last updated:** December 5, 2026
 
 ## 1. Acceptance of These Terms
 
@@ -13,7 +13,7 @@ If you do not agree, do not use the Services.
 
 ## 2. Eligibility
 
-You must be at least 16 years old to use Internably. If you are under the age of legal majority where you live, you may use the Services only with permission from a parent or legal guardian where required.
+You must be at least 18 years old to use Internably. Anyone under 18 is not eligible.
 
 Internably is intended primarily for verified students, interns, and members of the Internably community. You must provide accurate, current, and complete information during application, registration, verification, and use of the Services.
 

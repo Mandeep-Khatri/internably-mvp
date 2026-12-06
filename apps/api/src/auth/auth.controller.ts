@@ -32,7 +32,7 @@ export class AuthController {
 
   @Post('google')
   google(@Body() dto: GoogleAuthDto) {
-    return this.authService.googleAuth(dto.idToken);
+    return this.authService.googleAuth(dto.idToken, dto.ageConfirmed);
   }
 
   @Get('verify-email')
@@ -42,7 +42,7 @@ export class AuthController {
 
   @Post('verify-email-code')
   verifyEmailCode(@Body() dto: VerifyEmailCodeDto) {
-    return this.authService.verifyEmailCode(dto.email, dto.code, dto.signupAttempt);
+    return this.authService.verifyEmailCode(dto.email, dto.code, dto.signupAttempt, dto.ageConfirmed);
   }
 
   @Post('resend-verification-code')

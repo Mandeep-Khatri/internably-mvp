@@ -5,7 +5,7 @@ import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { z } from 'zod';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { googleLogin, login } from '@/api/auth';
@@ -82,13 +82,21 @@ export default function LoginScreen() {
   });
 
   const googleMutation = useMutation({
-    mutationFn: (idToken: string) => googleLogin(idToken),
+    mutationFn: ({ idToken, ageConfirmed }: { idToken: string; ageConfirmed?: true }) => googleLogin(idToken, ageConfirmed),
     onSuccess: async (data) => {
       setGoogleError(null);
       await setTokens(data.accessToken, data.refreshToken);
       router.replace('/');
     },
-    onError: (error: unknown) => {
+    onError: (error: unknown, { idToken, ageConfirmed }) => {
+      if (!ageConfirmed && isAxiosError<{ code?: string }>(error)
+        && error.response?.data?.code === 'ADULT_CONFIRMATION_REQUIRED') {
+        Alert.alert('Confirm your age', 'You must be 18 or older to create an Internably account.', [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'I’m 18 or older', onPress: (): void => { googleMutation.mutate({ idToken, ageConfirmed: true }); } },
+        ]);
+        return;
+      }
       setGoogleError(resolveErrorMessage(error));
     },
   });
@@ -147,7 +155,7 @@ export default function LoginScreen() {
         return;
       }
 
-      googleMutation.mutate(response.data.idToken);
+      googleMutation.mutate({ idToken: response.data.idToken });
     } catch (error) {
       if (GoogleNative.isErrorWithCode(error)) {
         if (error.code === GoogleNative.statusCodes.SIGN_IN_CANCELLED) return;
@@ -241,9 +249,6 @@ export default function LoginScreen() {
         </Text>
       </Pressable>
       {!!googleError && <Text style={styles.error}>{googleError}</Text>}
-      {!!googleMutation.error && !googleError && (
-        <Text style={styles.error}>{resolveErrorMessage(googleMutation.error)}</Text>
-      )}
 
       <View style={styles.orRow}>
         <View style={styles.orLine} />

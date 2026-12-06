@@ -1,4 +1,4 @@
-import { IsEmail, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @IsEmail()
@@ -15,6 +15,10 @@ export class RegisterDto {
   @IsOptional()
   @IsIn(['code'])
   verificationMethod?: 'code';
+
+  @IsOptional()
+  @IsBoolean()
+  ageConfirmed?: boolean;
 }
 
 export class LoginDto {
@@ -78,9 +82,17 @@ export class VerifyEmailCodeDto extends ResendVerificationCodeDto {
   @IsString()
   @Matches(/^\d{6}$/, { message: 'code must be a 6-digit number' })
   code!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  ageConfirmed?: boolean;
 }
 
 export class GoogleAuthDto {
   @IsString()
   idToken!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  ageConfirmed?: boolean;
 }

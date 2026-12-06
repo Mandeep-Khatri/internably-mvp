@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-type SignupAttempt = { email: string; id: string };
+type SignupAttempt = { email: string; id: string; ageConfirmed: true };
 
 type SignupVerificationState = {
   attempt: SignupAttempt | null;

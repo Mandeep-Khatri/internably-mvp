@@ -1,7 +1,7 @@
 # Internably Privacy Policy
 
 **Effective date:** November 5, 2026  
-**Last updated:** November 5, 2026
+**Last updated:** December 5, 2026
 
 ## 1. Scope
 
@@ -34,6 +34,7 @@ When you create or use an Internably account, we may collect:
 - Profile photo and cover photo
 - Networking and internship-availability preferences
 - Account verification, approval status, and role
+- Confirmation that you meet the 18+ age requirement. The confirmation does not ask for your date of birth or identification.
 
 ### C. Content, connections, and communications
 
@@ -143,7 +144,7 @@ You can also manage Google account access through your Google account settings. 
 
 ## 8. Age Requirement
 
-Internably is intended for users who are at least 16 years old. We do not knowingly collect personal information from anyone under 16. If we learn that an account or application belongs to a person under 16, we will take reasonable steps to delete the information. A parent or guardian who believes a person under 16 has provided information may contact us.
+You must be 18 or older to use Internably. We do not knowingly collect personal information from anyone younger than 18. If we discover that someone younger than 18 made an account or applied, we will take reasonable steps to remove the account and related information. Parents and guardians can contact us if they believe someone younger than 18 shared personal information with us. See the [current public policy](https://www.internably.com/privacy-policy).
 
 ## 9. International Processing
 

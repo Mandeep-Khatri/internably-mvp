@@ -25,12 +25,13 @@ export default function VerifyEmailScreen() {
   const isSignup = params.signup === '1';
   const attempt = useSignupVerificationStore((state) => state.attempt);
   const clearAttempt = useSignupVerificationStore((state) => state.clearAttempt);
-  const signupAttempt = isSignup && attempt?.email === email ? attempt.id : undefined;
+  const matchingAttempt = isSignup && attempt?.email === email ? attempt : undefined;
+  const signupAttempt = matchingAttempt?.id;
   const [code, setCode] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
   const verifyMutation = useMutation({
-    mutationFn: () => verifyEmailCode(email, code, signupAttempt),
+    mutationFn: () => verifyEmailCode(email, code, signupAttempt, matchingAttempt?.ageConfirmed),
     onSuccess: () => {
       setCode('');
       if (isSignup) clearAttempt();

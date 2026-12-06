@@ -7,6 +7,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
+import { requireAdultConfirmation } from '../common/eligibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 
@@ -399,6 +400,7 @@ export class AuthService {
     if (!this.isEduEmail(normalizedEmail)) {
       throw new BadRequestException(this.studentOnlyMessage);
     }
+    requireAdultConfirmation(dto.ageConfirmed);
     const localPart = normalizedEmail.split('@')[0] ?? '';
     const usernameSeed = dto.username?.trim() || localPart;
     const exists = await this.prisma.user.findFirst({
@@ -615,11 +617,14 @@ export class AuthService {
     return { message: 'Email verified and account created. You can now log in.' };
   }
 
-  async verifyEmailCode(email: string, code: string, signupAttempt?: string) {
+  async verifyEmailCode(email: string, code: string, signupAttempt?: string, ageConfirmed?: boolean) {
     const normalizedEmail = this.normalizeEmail(email);
     const invalidCode = () => this.invalidEmailVerificationCode();
     if (!this.isEduEmail(normalizedEmail)) throw invalidCode();
-    if (signupAttempt) return this.completeEmailSignup(normalizedEmail, code, signupAttempt);
+    if (signupAttempt) {
+      requireAdultConfirmation(ageConfirmed);
+      return this.completeEmailSignup(normalizedEmail, code, signupAttempt);
+    }
 
     const user = await this.prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -666,7 +671,7 @@ export class AuthService {
     return { message: 'Email verified successfully. You can now log in.' };
   }
 
-  async googleAuth(idToken: string) {
+  async googleAuth(idToken: string, ageConfirmed?: boolean) {
     if (!idToken) {
       throw new BadRequestException('Google idToken is required.');
     }
@@ -694,6 +699,7 @@ export class AuthService {
     let user = await this.prisma.user.findUnique({ where: { email: normalizedEmail } });
 
     if (!user) {
+      requireAdultConfirmation(ageConfirmed);
       const username = await this.createUniqueUsername(localPart);
       const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
       const inferredUniversity = this.inferUniversityFromEduEmail(normalizedEmail);

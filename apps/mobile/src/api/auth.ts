@@ -5,13 +5,13 @@ export async function login(email: string, password: string) {
   return data;
 }
 
-export async function register(email: string, username: string, password: string) {
-  const { data } = await api.post('/auth/register', { email, username, password, verificationMethod: 'code' });
+export async function register(email: string, username: string, password: string, ageConfirmed: true) {
+  const { data } = await api.post('/auth/register', { email, username, password, verificationMethod: 'code', ageConfirmed });
   return data as { message?: string; signupAttempt?: string };
 }
 
-export async function googleLogin(idToken: string) {
-  const { data } = await api.post('/auth/google', { idToken });
+export async function googleLogin(idToken: string, ageConfirmed?: true) {
+  const { data } = await api.post('/auth/google', { idToken, ageConfirmed });
   return data;
 }
 
@@ -20,8 +20,8 @@ export async function resendVerificationCode(email: string, signupAttempt?: stri
   return data as { message?: string };
 }
 
-export async function verifyEmailCode(email: string, code: string, signupAttempt?: string) {
-  const { data } = await api.post('/auth/verify-email-code', { email, code, signupAttempt });
+export async function verifyEmailCode(email: string, code: string, signupAttempt?: string, ageConfirmed?: true) {
+  const { data } = await api.post('/auth/verify-email-code', { email, code, signupAttempt, ageConfirmed });
   return data as { message?: string };
 }
 

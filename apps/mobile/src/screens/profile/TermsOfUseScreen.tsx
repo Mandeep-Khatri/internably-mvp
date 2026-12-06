@@ -30,7 +30,7 @@ const TERMS_SECTIONS: TermsSection[] = [
   {
     title: '2. Eligibility',
     paragraphs: [
-      'You must be at least 16 years old to use Internably. If you are under the age of legal majority where you live, you may use the Services only with permission from a parent or legal guardian where required.',
+      'You must be at least 18 years old to use Internably. Anyone under 18 is not eligible.',
       'Internably is intended primarily for verified students, interns, and members of the Internably community. You must provide accurate, current, and complete information during application, registration, verification, and use of the Services.',
       'We may require a valid school email address, proof of enrollment, internship information, or other reasonable verification. Applying does not guarantee acceptance. We may approve, deny, suspend, or revoke access when necessary to protect the community or enforce these Terms.',
     ],
@@ -307,7 +307,7 @@ export default function TermsOfUseScreen() {
       </View>
 
       <Text style={styles.updated}>
-        Effective: November 5, 2026 · Last updated: November 5, 2026
+        Effective: November 5, 2026 · Last updated: December 5, 2026
       </Text>
 
       {TERMS_SECTIONS.map((section) => (

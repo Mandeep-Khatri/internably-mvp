@@ -411,6 +411,7 @@ const styles = StyleSheet.create({
   postSeparator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
+    marginVertical: spacing.xs,
   },
   emptyWrap: {
     paddingTop: 60,

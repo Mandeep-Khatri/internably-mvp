@@ -61,7 +61,7 @@ export const PostCard = React.memo(function PostCard({
         {!!timestamp && <Text style={styles.timeText}>{timestamp}</Text>}
       </HeaderWrapper>
 
-      <Text style={styles.contentText}>{content}</Text>
+      {!!content && <Text style={styles.contentText}>{content}</Text>}
 
       {showImage && <Image source={{ uri: imageUrl as string }} style={styles.postImage} resizeMode="cover" />}
 

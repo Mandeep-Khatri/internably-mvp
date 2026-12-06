@@ -5,23 +5,20 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Keyboard,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
   Pressable,
   RefreshControl,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { Avatar, Button, Input, PostCard, colors, spacing } from '@internably/ui/src';
+import { Avatar, PostCard, colors, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import FeedTopBar from '../shared/FeedTopBar';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
+import CreatePostModal from './CreatePostModal';
 
 type FeedPost = {
   id: string;
@@ -114,7 +111,6 @@ export default function FeedScreen() {
   const [composerVisible, setComposerVisible] = useState(false);
   const [postToShare, setPostToShare] = useState<FeedPost | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
-  const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const queryClient = useQueryClient();
@@ -141,7 +137,7 @@ export default function FeedScreen() {
     enabled: debouncedSearch.length >= 2,
     staleTime: 30_000,
   });
-  const meQuery = useQuery<{ id: string }>({
+  const meQuery = useQuery<Peer>({
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
@@ -159,21 +155,6 @@ export default function FeedScreen() {
     queryKey: ['connection-requests', 'incoming'],
     queryFn: ResourcesApi.incomingConnectionRequests,
     enabled: searching,
-  });
-
-  const createPostMutation = useMutation({
-    mutationFn: async () => ResourcesApi.createPost({ content: draft.trim() }),
-    onSuccess: async () => {
-      setDraft('');
-      setComposerVisible(false);
-      await queryClient.invalidateQueries({ queryKey: ['feed'] });
-    },
-    onError: (error: unknown) => {
-      const maybeAxiosError = error as { response?: { data?: { message?: string | string[] } }; message?: string };
-      const message = maybeAxiosError.response?.data?.message ?? maybeAxiosError.message;
-      const text = Array.isArray(message) ? message.join(', ') : message ?? 'Please try again.';
-      Alert.alert('Unable to post', text);
-    },
   });
 
   const toggleLikeMutation = useMutation({
@@ -405,35 +386,7 @@ export default function FeedScreen() {
         </Pressable>
       )}
 
-      <Modal animationType="slide" transparent visible={composerVisible} onRequestClose={() => setComposerVisible(false)}>
-        <KeyboardAvoidingView
-          style={styles.modalKeyboardWrap}
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 16 : 0}
-        >
-          <Pressable style={styles.modalBackdrop} onPress={Keyboard.dismiss}>
-            <Pressable style={styles.modalCard} onPress={() => {}}>
-              <Text style={styles.modalTitle}>Create post</Text>
-              <Input
-                placeholder="Share something with your network"
-                value={draft}
-                onChangeText={setDraft}
-                multiline
-                style={styles.modalInput}
-              />
-              <View style={styles.modalActions}>
-                <Button title="Cancel" variant="outline" onPress={() => setComposerVisible(false)} style={styles.modalBtn} />
-                <Button
-                  title={createPostMutation.isPending ? 'Posting...' : 'Post'}
-                  onPress={() => createPostMutation.mutate()}
-                  disabled={!draft.trim() || createPostMutation.isPending}
-                  style={styles.modalBtn}
-                />
-              </View>
-            </Pressable>
-          </Pressable>
-        </KeyboardAvoidingView>
-      </Modal>
+      <CreatePostModal visible={composerVisible} author={meQuery.data} onClose={() => setComposerVisible(false)} />
 
       <SharePostModal
         visible={Boolean(postToShare)}
@@ -561,41 +514,5 @@ const styles = StyleSheet.create({
     fontSize: 32,
     lineHeight: 36,
     fontWeight: '500',
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.2)',
-    justifyContent: 'flex-end',
-  },
-  modalKeyboardWrap: {
-    flex: 1,
-  },
-  modalCard: {
-    backgroundColor: colors.background,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: spacing.lg,
-    borderTopWidth: 1,
-    borderColor: '#E3DCCF',
-  },
-  modalTitle: {
-    color: colors.text,
-    fontSize: 24,
-    lineHeight: 30,
-    fontWeight: '800',
-    marginBottom: spacing.md,
-  },
-  modalInput: {
-    minHeight: 120,
-    textAlignVertical: 'top',
-    paddingTop: spacing.md,
-  },
-  modalActions: {
-    marginTop: spacing.md,
-    flexDirection: 'row',
-    gap: spacing.sm,
-  },
-  modalBtn: {
-    flex: 1,
   },
 });

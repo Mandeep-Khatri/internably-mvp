@@ -30,7 +30,8 @@ export const ResourcesApi = {
   updateMe: async (payload: Record<string, unknown>) => (await api.patch('/users/me', payload)).data,
   usersSearch: async (q: string) => (await api.get('/users/search', { params: { q } })).data,
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,
-  createPost: async (payload: { content: string; groupId?: string }) => (await api.post('/posts', payload)).data,
+  createPost: async (payload: { content: string; imageUrl?: string; groupId?: string }) =>
+    (await api.post('/posts', payload)).data,
   postById: async (id: string) => (await api.get(`/posts/${id}`)).data,
   reportPost: async (id: string, payload: { reason: string; details?: string }) =>
     (await api.post(`/reports/posts/${id}`, payload)).data,

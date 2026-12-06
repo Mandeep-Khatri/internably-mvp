@@ -1,17 +1,13 @@
 import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { CreateConversationDto, SendMessageDto } from './dto/messages.dto';
-import { MessagesGateway } from './messages.gateway';
+import { CreateConversationDto, MarkConversationReadDto, SendMessageDto } from './dto/messages.dto';
 import { MessagesService } from './messages.service';
 
 @Controller()
 @UseGuards(JwtAuthGuard)
 export class MessagesController {
-  constructor(
-    private readonly messagesService: MessagesService,
-    private readonly messagesGateway: MessagesGateway,
-  ) {}
+  constructor(private readonly messagesService: MessagesService) {}
 
   @Get('conversations')
   conversations(@CurrentUser() user: { sub: string }) {
@@ -31,14 +27,21 @@ export class MessagesController {
     return this.messagesService.messages(user.sub, id);
   }
 
+  @Post('conversations/:id/read')
+  markRead(
+    @CurrentUser() user: { sub: string },
+    @Param('id') id: string,
+    @Body() dto: MarkConversationReadDto,
+  ) {
+    return this.messagesService.markRead(user.sub, id, dto.messageId);
+  }
+
   @Post('conversations/:id/messages')
-  async sendMessage(
+  sendMessage(
     @CurrentUser() user: { sub: string },
     @Param('id') id: string,
     @Body() dto: SendMessageDto,
   ) {
-    const message = await this.messagesService.sendMessage(user.sub, id, dto);
-    this.messagesGateway.emitMessage(id, message);
-    return message;
+    return this.messagesService.sendMessage(user.sub, id, dto);
   }
 }

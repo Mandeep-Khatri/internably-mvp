@@ -1,7 +1,9 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { MessagesGateway } from './messages.gateway';
 import { MessagesService } from './messages.service';
+import { MessageAccessService } from './message-access.service';
 
 describe('MessagesService', () => {
   const prisma = {
@@ -12,14 +14,17 @@ describe('MessagesService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
     },
-    conversationMember: { findUnique: jest.fn() },
+    conversationMember: { findUnique: jest.fn(), updateMany: jest.fn() },
     message: {
       create: jest.fn(),
       findMany: jest.fn(),
+      findFirst: jest.fn(),
+      groupBy: jest.fn(),
     },
     post: { findUnique: jest.fn() },
   };
   const notifications = { createMany: jest.fn() };
+  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn() };
 
   let service: MessagesService;
 
@@ -28,7 +33,54 @@ describe('MessagesService', () => {
     service = new MessagesService(
       prisma as unknown as PrismaService,
       notifications as unknown as NotificationsService,
+      gateway as unknown as MessagesGateway,
+      new MessageAccessService(prisma as unknown as PrismaService),
     );
+  });
+
+  it('detects an unread chat even if the most recent message was sent by the viewer', async () => {
+    const old = new Date('2026-12-05T10:00:00Z');
+    const incoming = new Date('2026-12-05T10:01:00Z');
+    const latest = new Date('2026-12-05T10:02:00Z');
+    prisma.conversation.findMany.mockResolvedValueOnce([
+      { id: 'unread', members: [{ userId: 'viewer', lastReadAt: old }], messages: [{ senderId: 'viewer', createdAt: latest }] },
+      { id: 'read', members: [{ userId: 'viewer', lastReadAt: incoming }], messages: [] },
+      { id: 'empty', members: [{ userId: 'viewer', lastReadAt: null }], messages: [] },
+    ]);
+    prisma.message.groupBy.mockResolvedValueOnce([
+      { conversationId: 'unread', _max: { createdAt: incoming } },
+      { conversationId: 'read', _max: { createdAt: incoming } },
+    ]);
+    const result = await service.conversations('viewer');
+    expect(result.map(({ hasUnread }) => hasUnread)).toEqual([true, false, false]);
+    expect(prisma.message.groupBy).toHaveBeenCalledWith(expect.objectContaining({
+      where: { conversationId: { in: ['unread', 'read', 'empty'] }, senderId: { not: 'viewer' } },
+    }));
+  });
+
+  it('advances only the reader’s cursor, through the specified message, without moving it backward', async () => {
+    const createdAt = new Date('2026-12-05T10:01:00Z');
+    prisma.message.findFirst.mockResolvedValue({ createdAt });
+    prisma.conversationMember.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await expect(service.markRead('viewer', 'thread', 'seen')).resolves.toEqual({ ok: true });
+    await service.markRead('viewer', 'thread', 'seen');
+    expect(prisma.message.findFirst).toHaveBeenCalledWith({
+      where: { id: 'seen', conversationId: 'thread', conversation: { members: { some: { userId: 'viewer' } } } },
+      select: { createdAt: true },
+    });
+    expect(prisma.conversationMember.updateMany).toHaveBeenCalledWith({
+      where: { conversationId: 'thread', userId: 'viewer', OR: [{ lastReadAt: null }, { lastReadAt: { lt: createdAt } }] },
+      data: { lastReadAt: createdAt },
+    });
+    expect(gateway.emitRead).toHaveBeenCalledTimes(1);
+    expect(gateway.emitRead).toHaveBeenCalledWith('viewer', 'thread');
+  });
+
+  it('does not update the cursor when the requested message is outside the reader’s thread', async () => {
+    prisma.message.findFirst.mockResolvedValueOnce(null);
+    await expect(service.markRead('viewer', 'thread', 'unavailable')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.conversationMember.updateMany).not.toHaveBeenCalled();
+    expect(gateway.emitRead).not.toHaveBeenCalled();
   });
 
   it('rejects conversations with users who are not accepted connections', async () => {
@@ -80,6 +132,37 @@ describe('MessagesService', () => {
       }),
     ]);
     expect(result.sharedPostId).toBe('post-1');
+    expect(gateway.emitMessage).toHaveBeenCalledWith(['user-b'], {
+      conversationId: 'conversation-1',
+      messageId: 'message-1',
+      type: 'POST_SHARE',
+      senderName: 'A connection',
+      senderAvatarUrl: undefined,
+    });
+  });
+
+  it('only broadcasts notice fields to the message recipients', async () => {
+    prisma.conversation.findUnique.mockResolvedValue({
+      id: 'conversation-1',
+      members: [{ userId: 'user-a' }, { userId: 'user-b' }],
+    });
+    prisma.connection.findUnique.mockResolvedValue({ id: 'connection-1' });
+    prisma.block.findFirst.mockResolvedValue(null);
+    prisma.message.create.mockResolvedValue({
+      id: 'message-2',
+      type: 'TEXT',
+      content: 'Private message',
+      sender: { username: 'member', profile: { firstName: 'Test', lastName: 'Member' } },
+    });
+    await service.sendMessage('user-a', 'conversation-1', { content: 'Private message' });
+
+    expect(gateway.emitMessage).toHaveBeenCalledWith(['user-b'], {
+      conversationId: 'conversation-1',
+      messageId: 'message-2',
+      type: 'TEXT',
+      senderName: 'Test Member',
+      senderAvatarUrl: undefined,
+    });
   });
 
   it('rejects a share when either user has blocked the other', async () => {
@@ -94,5 +177,6 @@ describe('MessagesService', () => {
       service.sendMessage('user-a', 'conversation-1', { sharedPostId: 'post-1' }),
     ).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.message.create).not.toHaveBeenCalled();
+    expect(gateway.emitMessage).not.toHaveBeenCalled();
   });
 });

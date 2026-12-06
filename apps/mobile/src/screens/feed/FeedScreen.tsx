@@ -341,9 +341,11 @@ export default function FeedScreen() {
           key="feed"
           keyExtractor={(item) => item.id}
           contentContainerStyle={[styles.listContent, { paddingTop: topBarHeight + spacing.md }]}
+          ItemSeparatorComponent={() => <View style={styles.postSeparator} />}
           refreshControl={<RefreshControl refreshing={feedQuery.isRefetching} onRefresh={feedQuery.refetch} tintColor={colors.primary} />}
           renderItem={({ item }) => (
             <PostCard
+              variant="feed"
               authorName={postAuthorName(item)}
               subtitle={postSubtitle(item)}
               timestamp={formatTime(item.createdAt)}
@@ -381,7 +383,7 @@ export default function FeedScreen() {
       )}
 
       {!searching && (
-        <Pressable onPress={() => setComposerVisible(true)} style={styles.fab}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Create post" onPress={() => setComposerVisible(true)} style={styles.fab}>
           <Text style={styles.fabText}>+</Text>
         </Pressable>
       )}
@@ -404,11 +406,15 @@ export default function FeedScreen() {
 
 const styles = StyleSheet.create({
   listContent: {
-    paddingHorizontal: spacing.md,
     paddingBottom: 120,
+  },
+  postSeparator: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
   },
   emptyWrap: {
     paddingTop: 60,
+    paddingHorizontal: spacing.lg,
     alignItems: 'center',
   },
   emptyTitle: {
@@ -505,7 +511,7 @@ const styles = StyleSheet.create({
     width: 56,
     height: 56,
     borderRadius: 28,
-    backgroundColor: '#2B9CF0',
+    backgroundColor: colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
   },

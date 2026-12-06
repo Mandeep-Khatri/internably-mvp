@@ -4,6 +4,7 @@ import { Avatar } from './Avatar';
 import { colors, radius, shadows, spacing, typography } from './theme';
 
 export type PostCardProps = {
+  variant?: 'card' | 'feed';
   authorName: string;
   subtitle?: string;
   timestamp?: string;
@@ -29,6 +30,7 @@ function isLikelyImageUrl(uri?: string | null) {
 }
 
 export const PostCard = React.memo(function PostCard({
+  variant = 'card',
   authorName,
   subtitle,
   timestamp,
@@ -51,7 +53,7 @@ export const PostCard = React.memo(function PostCard({
   const CardWrapper = onPressPost ? Pressable : View;
 
   return (
-    <CardWrapper style={styles.card} onPress={onPressPost}>
+    <CardWrapper style={variant === 'feed' ? styles.feedPost : styles.card} onPress={onPressPost}>
       <HeaderWrapper style={styles.headerRow} onPress={onPressAuthor}>
         <Avatar name={authorName} uri={avatarUrl} size={46} />
         <View style={styles.nameCol}>
@@ -103,6 +105,11 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginBottom: spacing.md,
     ...shadows.card,
+  },
+  feedPost: {
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
   },
   headerRow: {
     flexDirection: 'row',

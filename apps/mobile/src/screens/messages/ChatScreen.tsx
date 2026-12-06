@@ -258,7 +258,7 @@ const styles = StyleSheet.create({
   shareBubble: { paddingHorizontal: 4, paddingVertical: 4 },
   body: { color: '#1F2420', fontSize: 15, lineHeight: 21 },
   time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 3, marginHorizontal: 3 },
-  sharedPost: { backgroundColor: colors.card, padding: spacing.sm, borderRadius: radius.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
+  sharedPost: { padding: spacing.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
   sharedPostImage: { width: '100%', height: 106, borderRadius: 6, marginBottom: spacing.xs, backgroundColor: colors.background },
   sharedPostLabel: { color: colors.primary, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   sharedPostAuthor: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700', marginTop: 2 },

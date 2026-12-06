@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Feather } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
 import {
   Alert,
@@ -10,7 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Avatar, Button, colors, spacing } from '@internably/ui/src';
+import { Avatar, Button, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 
 type Peer = {
@@ -33,6 +34,7 @@ type Connection = {
 type ShareablePost = {
   id: string;
   content: string;
+  imageUrl?: string | null;
   author?: {
     profile?: {
       firstName?: string | null;
@@ -156,8 +158,8 @@ export default function SharePostModal({ visible, post, onClose }: Props) {
         />
         <View style={styles.sheet}>
           <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>Share with a connection</Text>
+            <View style={styles.headerCopy}>
+              <Text accessibilityRole="header" style={styles.title}>Share with a connection</Text>
               <Text style={styles.subtitle}>Choose one person to send this post to.</Text>
             </View>
             <Pressable
@@ -172,20 +174,24 @@ export default function SharePostModal({ visible, post, onClose }: Props) {
 
           <View style={styles.preview}>
             <Text style={styles.previewAuthor}>{authorName(post)}</Text>
-            <Text numberOfLines={2} style={styles.previewContent}>
-              {post?.content}
-            </Text>
+            {!!(post?.content.trim() || post?.imageUrl) && (
+              <Text numberOfLines={2} style={styles.previewContent}>{post?.content.trim() || 'Photo post'}</Text>
+            )}
           </View>
 
-          <TextInput
-            value={search}
-            onChangeText={setSearch}
-            placeholder="Search connections"
-            placeholderTextColor="#777168"
-            autoCapitalize="none"
-            autoCorrect={false}
-            style={styles.search}
-          />
+          <View style={styles.search}>
+            <Feather name="search" size={18} color={colors.muted} />
+            <TextInput
+              value={search}
+              onChangeText={setSearch}
+              accessibilityLabel="Search connections"
+              placeholder="Search connections"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.searchInput}
+            />
+          </View>
 
           <FlatList
             data={filteredPeers}
@@ -277,6 +283,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: spacing.sm,
   },
+  headerCopy: { flex: 1 },
   title: {
     color: colors.text,
     fontSize: 22,
@@ -297,11 +304,10 @@ const styles = StyleSheet.create({
   },
   preview: {
     marginTop: spacing.md,
-    padding: spacing.md,
-    borderWidth: 1,
+    paddingVertical: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
-    borderRadius: 14,
-    backgroundColor: colors.surface,
   },
   previewAuthor: {
     color: colors.text,
@@ -318,14 +324,16 @@ const styles = StyleSheet.create({
   search: {
     marginTop: spacing.md,
     minHeight: 46,
-    borderWidth: 1,
-    borderColor: '#D7D0C4',
-    borderRadius: 14,
-    backgroundColor: '#FFFFFF',
-    color: colors.text,
-    paddingHorizontal: spacing.md,
-    fontSize: 15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.sm,
   },
+  searchInput: { flex: 1, color: colors.text, fontSize: 15, paddingVertical: spacing.sm },
   list: {
     paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
@@ -335,8 +343,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E8E2D7',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   peerText: {
     flex: 1,
@@ -355,6 +363,8 @@ const styles = StyleSheet.create({
   },
   sendButton: {
     minWidth: 76,
+    minHeight: 44,
+    borderRadius: radius.pill,
   },
   empty: {
     paddingVertical: spacing.xl,

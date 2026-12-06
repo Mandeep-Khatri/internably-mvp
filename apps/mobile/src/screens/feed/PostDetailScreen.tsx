@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
 import React, { useRef, useState } from 'react';
 import { Alert, FlatList, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Button, Input, PostCard, colors, spacing, typography } from '@internably/ui/src';
+import { Avatar, Button, Input, PostCard, colors, radius, spacing, typography } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -30,7 +30,10 @@ type PostDetail = {
 type Comment = {
   id: string;
   content: string;
-  author?: { profile?: { firstName?: string | null; lastName?: string | null } };
+  author?: {
+    username?: string | null;
+    profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
+  };
 };
 
 function postAuthorName(post?: PostDetail | null) {
@@ -121,11 +124,13 @@ export default function PostDetailScreen() {
   });
 
   return (
-    <ScreenContainer scroll={false}>
+    <ScreenContainer noPadding scroll={false}>
       <FlatList
         data={commentsQuery.data ?? []}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        ItemSeparatorComponent={() => <View style={styles.commentSeparator} />}
         ListHeaderComponent={
           <View>
             <Text style={styles.title}>Post</Text>
@@ -133,6 +138,7 @@ export default function PostDetailScreen() {
               <Text style={styles.loading}>{postQuery.isError ? 'Unable to load post.' : 'Loading post…'}</Text>
             ) : (
               <PostCard
+                variant="feed"
                 authorName={postAuthorName(post)}
                 subtitle={post.author?.profile?.headline ?? 'Internably member'}
                 timestamp={post.createdAt ? new Date(post.createdAt).toLocaleDateString() : undefined}
@@ -153,24 +159,38 @@ export default function PostDetailScreen() {
                 }
               />
             )}
-            <Text style={styles.commentsTitle}>Comments</Text>
             <View style={styles.composer}>
-              <Input ref={commentInputRef} placeholder="Write a comment" value={comment} onChangeText={setComment} multiline />
+              <Text accessibilityRole="header" style={styles.commentsTitle}>Comments</Text>
+              <Input
+                ref={commentInputRef}
+                accessibilityLabel="Write a comment"
+                placeholder="Write a comment"
+                placeholderTextColor={colors.muted}
+                value={comment}
+                onChangeText={setComment}
+                style={styles.commentInput}
+                multiline
+              />
               <Button
                 title={commentMutation.isPending ? 'Posting…' : 'Comment'}
                 onPress={() => commentMutation.mutate()}
                 disabled={!comment.trim() || commentMutation.isPending}
+                style={styles.commentButton}
               />
             </View>
           </View>
         }
         renderItem={({ item }) => {
-          const first = item.author?.profile?.firstName ?? '';
-          const last = item.author?.profile?.lastName ?? '';
+          const profile = item.author?.profile;
+          const name = [profile?.firstName?.trim(), profile?.lastName?.trim()].filter(Boolean).join(' ')
+            || item.author?.username || 'Internably Member';
           return (
-            <View style={styles.commentCard}>
-              <Text style={styles.commentAuthor}>{`${first} ${last}`.trim() || 'Internably Member'}</Text>
-              <Text style={styles.commentText}>{item.content}</Text>
+            <View style={styles.commentRow}>
+              <Avatar name={name} uri={profile?.avatarUrl} size={34} />
+              <View style={styles.commentCopy}>
+                <Text style={styles.commentAuthor}>{name}</Text>
+                <Text style={styles.commentText}>{item.content}</Text>
+              </View>
             </View>
           );
         }}
@@ -205,40 +225,54 @@ const styles = StyleSheet.create({
   title: {
     color: colors.text,
     ...typography.sectionHeader,
-    marginBottom: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.md,
   },
   loading: {
-    color: '#6B655F',
+    color: colors.muted,
     ...typography.secondary,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
   },
   content: {
-    padding: spacing.md,
-    paddingBottom: 80,
+    paddingBottom: spacing.xl,
   },
   commentsTitle: {
     color: colors.text,
     ...typography.sectionHeader,
-    marginTop: spacing.sm,
     marginBottom: spacing.sm,
   },
   composer: {
-    marginBottom: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
   },
-  commentCard: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#E5E0D6',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: spacing.md,
-    marginBottom: spacing.sm,
+  commentInput: {
+    backgroundColor: colors.background,
+    borderRadius: radius.md,
+    minHeight: 46,
+    paddingVertical: spacing.sm,
+    textAlignVertical: 'top',
   },
+  commentButton: { alignSelf: 'flex-end', minHeight: 44, borderRadius: radius.pill },
+  commentRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  commentCopy: { flex: 1, minWidth: 0 },
+  commentSeparator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginHorizontal: spacing.lg },
   commentAuthor: {
     color: colors.text,
-    fontWeight: '700',
-    marginBottom: 4,
+    ...typography.secondary,
+    fontWeight: '600',
+    marginBottom: 2,
   },
   commentText: {
     color: colors.text,
-    ...typography.body,
+    ...typography.secondary,
   },
 });

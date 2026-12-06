@@ -18,6 +18,7 @@ import ScreenContainer from '../shared/ScreenContainer';
 import FeedTopBar from '../shared/FeedTopBar';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
+import CommentsSheet from './CommentsSheet';
 import CreatePostModal from './CreatePostModal';
 
 type FeedPost = {
@@ -109,6 +110,7 @@ function peerMeta(peer: Peer) {
 
 export default function FeedScreen() {
   const [composerVisible, setComposerVisible] = useState(false);
+  const [commentsPostId, setCommentsPostId] = useState<string | null>(null);
   const [postToShare, setPostToShare] = useState<FeedPost | null>(null);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [search, setSearch] = useState('');
@@ -357,7 +359,7 @@ export default function FeedScreen() {
               liked={Boolean(item.likedByMe)}
               likeDisabled={toggleLikeMutation.isPending && toggleLikeMutation.variables?.id === item.id}
               onLike={() => toggleLikeMutation.mutate(item)}
-              onComment={() => router.push(`/posts/${item.id}`)}
+              onComment={() => setCommentsPostId(item.id)}
               onShare={() => setPostToShare(item)}
               onReport={
                 meQuery.data?.id && item.author?.id && item.author.id !== meQuery.data.id
@@ -389,6 +391,10 @@ export default function FeedScreen() {
       )}
 
       <CreatePostModal visible={composerVisible} author={meQuery.data} onClose={() => setComposerVisible(false)} />
+
+      {commentsPostId && (
+        <CommentsSheet key={commentsPostId} postId={commentsPostId} author={meQuery.data} onClose={() => setCommentsPostId(null)} />
+      )}
 
       <SharePostModal
         visible={Boolean(postToShare)}

@@ -2,8 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Avatar, colors, spacing, typography } from '@internably/ui/src';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 
@@ -28,7 +28,9 @@ type Conversation = {
 
 function formatDate(ts?: string) {
   if (!ts) return '';
-  return new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 function conversationPeer(c: Conversation, meId?: string) {
@@ -58,6 +60,7 @@ export default function MessagesScreen() {
     queryFn: ResourcesApi.usersMe,
   });
   const meId = meQuery.data?.id;
+  const searching = query.trim().length > 0;
 
   const conversations = listQuery.data ?? [];
   const filtered = useMemo(() => {
@@ -72,23 +75,30 @@ export default function MessagesScreen() {
   return (
     <ScreenContainer noPadding scroll={false}>
       <View style={styles.header}>
+        <View style={styles.titleRow}>
+          <Text accessibilityRole="header" style={styles.title}>Messages</Text>
+          <Text style={styles.brandText} numberOfLines={1}>
+            <Text style={styles.brandIntern}>Intern</Text>ably
+          </Text>
+        </View>
         <View style={styles.searchWrap}>
-          <Feather name="search" size={22} color="#7A7A7A" />
+          <Feather name="search" size={18} color={colors.muted} />
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search"
-            placeholderTextColor="#7A7A7A"
+            accessibilityLabel="Search messages"
+            placeholder="Search messages"
+            placeholderTextColor={colors.muted}
             style={styles.searchInput}
             autoCapitalize="none"
             autoCorrect={false}
+            returnKeyType="search"
           />
-        </View>
-        <View style={styles.logoWrap}>
-          <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.9}>
-            <Text style={styles.brandIntern}>Intern</Text>
-            <Text style={styles.brandAbly}>ably</Text>
-          </Text>
+          {query.length > 0 && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery('')} hitSlop={8}>
+              <Feather name="x" size={18} color={colors.muted} />
+            </Pressable>
+          )}
         </View>
       </View>
 
@@ -96,136 +106,180 @@ export default function MessagesScreen() {
         data={filtered}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => {
+          const name = conversationName(item, meId);
           const lastMessage = item.messages?.[0]?.content ?? 'Start a conversation';
+          const date = formatDate(item.messages?.[0]?.createdAt || item.updatedAt);
           return (
-            <Pressable onPress={() => router.push(`/messages/${item.id}`)} style={styles.row}>
-              <Avatar
-                name={conversationName(item, meId)}
-                uri={conversationAvatar(item, meId)}
-                size={54}
-                online
-              />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push(`/messages/${item.id}`)}
+              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+            >
+              <Avatar name={name} uri={conversationAvatar(item, meId)} size={AVATAR_SIZE} />
               <View style={styles.mainCol}>
-                <Text numberOfLines={1} style={styles.name}>
-                  {conversationName(item, meId)}
-                </Text>
+                <View style={styles.rowTop}>
+                  <Text numberOfLines={1} style={styles.name}>{name}</Text>
+                  {!!date && <Text numberOfLines={1} style={styles.date}>{date}</Text>}
+                </View>
                 <Text numberOfLines={1} style={styles.message}>{lastMessage}</Text>
               </View>
-              <Text style={styles.date}>{formatDate(item.updatedAt ?? item.messages?.[0]?.createdAt)}</Text>
             </Pressable>
           );
         }}
         ItemSeparatorComponent={() => <View style={styles.separator} />}
         ListEmptyComponent={
-          <View style={styles.emptyWrap}>
-            <Text style={styles.emptyTitle}>No conversations</Text>
-            <Text style={styles.emptyBody}>Your messages will show here.</Text>
-          </View>
+          listQuery.isPending ? (
+            <ActivityIndicator color={colors.primary} style={styles.emptyWrap} />
+          ) : (
+            <View style={styles.emptyWrap}>
+              <View style={styles.emptyIcon}>
+                <Feather name={searching ? 'search' : 'message-circle'} size={22} color={colors.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>{listQuery.isError ? 'Couldn’t load messages' : searching ? 'No matches' : 'No conversations yet'}</Text>
+              {listQuery.isError ? (
+                <Pressable accessibilityRole="button" onPress={() => { void listQuery.refetch(); }} hitSlop={8}>
+                  <Text style={styles.retry}>Try again</Text>
+                </Pressable>
+              ) : (
+                <Text style={styles.emptyBody}>{searching ? 'Try another name or keyword.' : 'Your messages will show up here.'}</Text>
+              )}
+            </View>
+          )
         }
       />
     </ScreenContainer>
   );
 }
 
+const AVATAR_SIZE = 46;
 const styles = StyleSheet.create({
   header: {
-    backgroundColor: colors.background,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
-    paddingBottom: spacing.sm,
+    paddingBottom: spacing.md,
+    gap: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  titleRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2DDD2',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    gap: spacing.sm,
+  },
+  title: {
+    flexShrink: 1,
+    color: colors.text,
+    fontSize: 25,
+    fontWeight: '700',
   },
   searchWrap: {
-    flex: 1,
-    minHeight: 48,
-    borderWidth: 0,
-    borderRadius: 24,
-    backgroundColor: '#DCDCDC',
+    minHeight: 44,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.card,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 10,
-    gap: 6,
+    paddingHorizontal: spacing.sm,
+    gap: spacing.sm,
   },
   searchInput: {
     flex: 1,
-    alignSelf: 'stretch',
-    color: '#2E2E2E',
-    fontSize: 17,
-    fontWeight: '400',
-    paddingVertical: 10,
-    textAlignVertical: 'center',
-  },
-  logoWrap: {
-    width: 136,
-    alignItems: 'center',
-    justifyContent: 'center',
+    color: colors.text,
+    fontSize: 15,
+    paddingVertical: spacing.sm,
   },
   brandText: {
-    ...typography.screenTitle,
-    fontSize: 23,
-    lineHeight: 30,
-    includeFontPadding: false,
+    flexShrink: 1,
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '700',
   },
   brandIntern: {
     color: colors.primary,
   },
-  brandAbly: {
-    color: '#111111',
-  },
   listContent: {
-    paddingHorizontal: spacing.md,
-    paddingTop: 4,
-    paddingBottom: 110,
+    paddingBottom: spacing.lg,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 80,
-    gap: spacing.sm,
+    minHeight: 70,
+    gap: spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  rowPressed: {
+    backgroundColor: colors.card,
   },
   mainCol: {
     flex: 1,
+    minWidth: 0,
+  },
+  rowTop: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: spacing.sm,
   },
   name: {
-    color: '#1F1F1F',
-    fontSize: 32,
-    lineHeight: 36,
-    fontWeight: '800',
+    flex: 1,
+    minWidth: 0,
+    color: colors.text,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '600',
   },
   message: {
     marginTop: 2,
-    color: '#5E5E5E',
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: '500',
+    color: colors.muted,
+    fontSize: 14,
+    lineHeight: 20,
   },
   date: {
-    color: '#767676',
-    fontSize: 13,
+    maxWidth: '40%',
+    color: colors.muted,
+    fontSize: 12,
     lineHeight: 16,
-    fontWeight: '600',
-    marginLeft: spacing.xs,
+    textAlign: 'right',
   },
   separator: {
-    height: 1,
-    backgroundColor: '#ECE7DC',
+    height: StyleSheet.hairlineWidth,
+    marginLeft: spacing.lg + AVATAR_SIZE + spacing.md,
+    marginRight: spacing.lg,
+    backgroundColor: colors.border,
   },
   emptyWrap: {
-    paddingTop: 50,
+    paddingVertical: spacing.xxl,
+    paddingHorizontal: spacing.lg,
+    gap: spacing.xs,
     alignItems: 'center',
+  },
+  emptyIcon: {
+    backgroundColor: '#E5EFDE',
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
   },
   emptyTitle: {
     color: colors.text,
-    fontSize: 22,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
   },
   emptyBody: {
-    marginTop: 4,
     color: colors.muted,
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  retry: {
+    color: colors.primary,
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

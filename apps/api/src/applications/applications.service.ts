@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { ApplicationStatus } from '@prisma/client';
+import { requireAdultConfirmation } from '../common/eligibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { SubmitApplicationDto } from './dto/applications.dto';
 
@@ -8,10 +9,12 @@ export class ApplicationsService {
   constructor(private readonly prisma: PrismaService) {}
 
   submit(userId: string | null, dto: SubmitApplicationDto) {
+    const { ageConfirmed, ...application } = dto;
+    requireAdultConfirmation(ageConfirmed);
     return this.prisma.application.create({
       data: {
         userId,
-        ...dto,
+        ...application,
       },
     });
   }

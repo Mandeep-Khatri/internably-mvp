@@ -51,11 +51,60 @@ describe('AuthService', () => {
   });
 
   it('rejects a non-.edu email before creating an account', async () => {
-    await expect(service.register({ email: 'student@example.com', password: 'ExamplePassword123!', verificationMethod: 'code' }))
+    await expect(service.register({ email: 'student@example.com', password: 'ExamplePassword123!', verificationMethod: 'code', ageConfirmed: true }))
       .rejects.toThrow('valid .edu email address');
 
     expect(prisma.user.create).not.toHaveBeenCalled();
     expect(prisma.pendingEmailSignup.createMany).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false])('rejects registration when the age confirmation is %s', async (ageConfirmed) => {
+    await expect(service.register({ email: 'student@example.edu', password: 'ExamplePassword123!', verificationMethod: 'code', ageConfirmed }))
+      .rejects.toThrow('18 years old or older');
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    expect(prisma.pendingEmailSignup.createMany).not.toHaveBeenCalled();
+  });
+
+  it('requires confirmation when completing a pending signup, even if the code was sent earlier', async () => {
+    await expect(service.verifyEmailCode('student@example.edu', '123456', 'a'.repeat(64), false))
+      .rejects.toThrow('18 years old or older');
+    expect(prisma.pendingEmailSignup.findUnique).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  function mockGoogleResponse(email: string) {
+    const aud = (process.env.GOOGLE_CLIENT_IDS || process.env.GOOGLE_CLIENT_ID || '')
+      .split(',').map((value) => value.trim()).find(Boolean);
+    jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ email, email_verified: true, aud }),
+    } as Response);
+    jwtService.signAsync.mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token');
+    jwtService.verifyAsync.mockResolvedValue({});
+  }
+
+  it('does not create a Google account until the applicant confirms they are 18+', async () => {
+    const email = 'new-student@example.edu';
+    mockGoogleResponse(email);
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create.mockResolvedValue({ id: 'new-google-user', email, role: 'USER', isVerified: true, isApproved: true });
+
+    await expect(service.googleAuth('test-google-token')).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ADULT_CONFIRMATION_REQUIRED' }),
+    });
+    expect(prisma.user.create).not.toHaveBeenCalled();
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+    await expect(service.googleAuth('test-google-token', true)).resolves.toMatchObject({ accessToken: 'access-token' });
+    expect(prisma.user.create).toHaveBeenCalledTimes(1);
+    expect(prisma.user.create.mock.calls[0][0].data).not.toHaveProperty('ageConfirmed');
+  });
+
+  it('does not force an existing Google user to repeat signup age confirmation', async () => {
+    const email = 'existing-student@example.edu';
+    mockGoogleResponse(email);
+    prisma.user.findUnique.mockResolvedValue({ id: 'existing-google-user', email, role: 'USER', isVerified: true, isApproved: true });
+    await expect(service.googleAuth('test-google-token')).resolves.toMatchObject({ accessToken: 'access-token' });
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
   it('emails a code and creates the student account only after a matching code is submitted', async () => {
@@ -66,7 +115,7 @@ describe('AuthService', () => {
     prisma.user.findUnique.mockResolvedValue(null);
     prisma.pendingEmailSignup.createMany.mockResolvedValue({ count: 1 });
 
-    const signup = await service.register({ email, username: 'StudentOne', password, verificationMethod: 'code' });
+    const signup = await service.register({ email, username: 'StudentOne', password, verificationMethod: 'code', ageConfirmed: true });
     const signupAttempt = 'signupAttempt' in signup ? signup.signupAttempt! : '';
     const code = logs.mock.calls.map(([value]) => String(value)).join(' ').match(/verification code is (\d{6})/)?.[1];
     const pending = prisma.pendingEmailSignup.createMany.mock.calls[0][0].data;
@@ -82,9 +131,9 @@ describe('AuthService', () => {
     expect(prisma.user.create).not.toHaveBeenCalled();
 
     prisma.pendingEmailSignup.findUnique.mockResolvedValue(pending);
-    await expect(service.verifyEmailCode(email, code!, 'a'.repeat(64))).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, code!, 'a'.repeat(64), true)).rejects.toThrow('Invalid or expired verification code');
     const wrongCode = code === '000000' ? '111111' : '000000';
-    await expect(service.verifyEmailCode(email, wrongCode, signupAttempt)).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, wrongCode, signupAttempt, true)).rejects.toThrow('Invalid or expired verification code');
     expect(prisma.pendingEmailSignup.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ email, attempts: { lt: 5 }, codeHash: pending.codeHash }),
       data: { attempts: { increment: 1 } },
@@ -93,13 +142,13 @@ describe('AuthService', () => {
 
     prisma.$transaction.mockImplementation(async (callback) => callback(prisma));
     prisma.pendingEmailSignup.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    await expect(service.verifyEmailCode(email, code!, signupAttempt))
+    await expect(service.verifyEmailCode(email, code!, signupAttempt, true))
       .resolves.toMatchObject({ message: 'Email verified and account created. You can now log in.' });
     expect(prisma.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       email, username: 'studentone', passwordHash: pending.passwordHash, isApproved: true, isVerified: true,
     }) });
 
-    await expect(service.verifyEmailCode(email, code!, signupAttempt)).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, code!, signupAttempt, true)).rejects.toThrow('Invalid or expired verification code');
     expect(prisma.user.create).toHaveBeenCalledTimes(1);
   });
 
@@ -111,8 +160,8 @@ describe('AuthService', () => {
       .mockResolvedValueOnce({ attemptHash, expiresAt: new Date(Date.now() - 1000), attempts: 0 })
       .mockResolvedValueOnce({ attemptHash, expiresAt: new Date(Date.now() + 60_000), attempts: 5 });
 
-    await expect(service.verifyEmailCode(email, '123456', attempt)).rejects.toThrow('Invalid or expired verification code');
-    await expect(service.verifyEmailCode(email, '123456', attempt)).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, '123456', attempt, true)).rejects.toThrow('Invalid or expired verification code');
+    await expect(service.verifyEmailCode(email, '123456', attempt, true)).rejects.toThrow('Invalid or expired verification code');
     expect(prisma.pendingEmailSignup.deleteMany).not.toHaveBeenCalled();
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
@@ -164,7 +213,7 @@ describe('AuthService', () => {
     jwtService.signAsync.mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token');
     jwtService.verifyAsync.mockResolvedValue({});
 
-    const registration = await service.register(credentials);
+    const registration = await service.register({ ...credentials, ageConfirmed: true });
     expect(registration).toMatchObject({ requiresEmailVerification: true, requiresApproval: false });
     await expect(service.login(credentials)).rejects.toThrow('Email not verified');
     expect(jwtService.signAsync).not.toHaveBeenCalled();

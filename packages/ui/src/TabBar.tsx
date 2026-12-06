@@ -177,12 +177,12 @@ const styles = StyleSheet.create({
     backgroundColor: ACTIVE_GREEN,
   },
   badge: {
-    position: 'absolute', top: -3, left: 23,
-    minWidth: 19, height: 19, paddingHorizontal: 3, borderRadius: 10,
+    position: 'absolute', top: -4, right: -6,
+    minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9,
     borderWidth: 1, borderColor: colors.background, backgroundColor: '#C33035',
     alignItems: 'center', justifyContent: 'center',
   },
-  badgeText: { color: colors.surface, fontSize: 10, fontWeight: '700' },
+  badgeText: { color: colors.surface, fontSize: 10, lineHeight: 12, fontWeight: '700', includeFontPadding: false },
   label: {
     color: '#3B3B3B',
     ...typography.caption,

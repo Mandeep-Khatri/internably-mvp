@@ -1,22 +1,55 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Feather } from '@expo/vector-icons';
 import React from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, spacing } from '@internably/ui/src';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type NotificationItem = {
   id: string;
+  type?: string;
   title?: string;
   body?: string;
   isRead?: boolean;
   createdAt?: string;
+  actor?: {
+    username?: string | null;
+    profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
+  } | null;
 };
 
 function timestamp(value?: string) {
   if (!value) return '';
-  return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+const activities: Partial<Record<string, { action: string; icon: React.ComponentProps<typeof Feather>['name'] }>> = {
+  MESSAGE: { action: 'sent you a message.', icon: 'message-circle' },
+  CONNECTION_REQUEST: { action: 'sent you a connection request.', icon: 'user-plus' },
+  CONNECTION_ACCEPTED: { action: 'accepted your connection request.', icon: 'user-check' },
+  POST_LIKE: { action: 'liked your post.', icon: 'heart' },
+  POST_COMMENT: { action: 'commented on your post.', icon: 'message-square' },
+  GROUP_UPDATE: { action: 'posted a group update.', icon: 'users' },
+};
+
+function describeNotification(item: NotificationItem) {
+  const profile = item.actor?.profile;
+  const name = [profile?.firstName, profile?.lastName].map((part) => part?.trim()).filter(Boolean).join(' ')
+    || item.actor?.username?.trim();
+  const activity = activities[item.type ?? ''];
+  const sharedPost = item.type === 'MESSAGE' && item.title === 'New shared post';
+  const action = sharedPost ? 'shared a post with you.' : activity?.action;
+  return {
+    name,
+    avatarUrl: profile?.avatarUrl,
+    icon: activity?.icon ?? 'bell',
+    title: name && action ? name + ' ' + action : item.title || 'Update',
+    action: name ? action : undefined,
+    preview: name && action && (item.type !== 'MESSAGE' || sharedPost) ? undefined : item.body,
+  };
 }
 
 export default function NotificationsScreen() {
@@ -24,7 +57,7 @@ export default function NotificationsScreen() {
   const query = useQuery<NotificationItem[]>({ queryKey: ['notifications'], queryFn: ResourcesApi.notifications });
 
   const markRead = useMutation({
-    mutationFn: async (id: string) => api.patch(`/notifications/${id}/read`),
+    mutationFn: async (id: string) => api.patch('/notifications/' + id + '/read'),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
@@ -32,25 +65,61 @@ export default function NotificationsScreen() {
 
   return (
     <ScreenContainer scroll={false}>
-      <Text style={styles.title}>Notifications</Text>
+      <Text accessibilityRole="header" style={styles.title}>Notifications</Text>
       <FlatList
         data={query.data ?? []}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
-        renderItem={({ item }) => (
-          <Pressable onPress={() => markRead.mutate(item.id)} style={[styles.card, item.isRead && styles.readCard]}>
-            <View style={styles.cardHead}>
-              <Text numberOfLines={1} style={styles.cardTitle}>{item.title ?? 'Update'}</Text>
-              <Text style={styles.cardTime}>{timestamp(item.createdAt)}</Text>
-            </View>
-            <Text style={styles.cardBody}>{item.body ?? 'No additional details.'}</Text>
-            {!item.isRead && <Text style={styles.unread}>Unread</Text>}
-          </Pressable>
-        )}
+        renderItem={({ item }) => {
+          const { name, avatarUrl, icon, title, action, preview } = describeNotification(item);
+          const date = timestamp(item.createdAt);
+          const rowContent = (
+            <>
+              {name ? <Avatar name={name} uri={avatarUrl} size={42} /> : (
+                <View style={styles.iconWrap}>
+                  <Feather name={icon} color={colors.primary} size={19} />
+                </View>
+              )}
+              <View style={styles.copy}>
+                <Text style={styles.activity} numberOfLines={2}>
+                  {action
+                    ? <><Text style={styles.actorName}>{name}</Text>{' ' + action}</>
+                    : <Text style={styles.actorName}>{title}</Text>}
+                </Text>
+                {!!preview && <Text style={styles.preview} numberOfLines={2}>{preview}</Text>}
+              </View>
+              {(date || !item.isRead) ? (
+                <View style={styles.meta}>
+                  {!!date && <Text style={styles.date} numberOfLines={1}>{date}</Text>}
+                  {!item.isRead && <View style={styles.dot} />}
+                </View>
+              ) : null}
+            </>
+          );
+
+          return item.isRead ? <View style={styles.row}>{rowContent}</View> : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={['Unread', title, preview, date].filter(Boolean).join(', ')}
+              accessibilityHint="Marks this notification as read"
+              onPress={() => markRead.mutate(item.id)}
+              style={({ pressed }) => [styles.row, styles.unreadRow, pressed && styles.pressedRow]}
+            >
+              {rowContent}
+            </Pressable>
+          );
+        }}
         ListEmptyComponent={
-          <View style={styles.emptyWrap}>
-            <Text style={styles.emptyText}>You are all caught up.</Text>
-          </View>
+          query.isPending ? <ActivityIndicator color={colors.primary} style={styles.emptyWrap} /> : (
+            <View style={styles.emptyWrap}>
+              <Text style={styles.preview}>{query.isError ? 'Couldn’t load notifications.' : 'You’re all caught up.'}</Text>
+              {query.isError && (
+                <Pressable accessibilityRole="button" onPress={() => { void query.refetch(); }} hitSlop={8}>
+                  <Text style={styles.retry}>Try again</Text>
+                </Pressable>
+              )}
+            </View>
+          )
         }
       />
     </ScreenContainer>
@@ -60,65 +129,41 @@ export default function NotificationsScreen() {
 const styles = StyleSheet.create({
   title: {
     color: colors.text,
-    fontSize: 40,
-    lineHeight: 44,
-    fontWeight: '900',
+    fontSize: 26,
+    lineHeight: 32,
+    fontWeight: '700',
     marginBottom: spacing.md,
   },
-  list: {
-    paddingBottom: 110,
-  },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: '#E5E0D6',
-    borderRadius: 14,
-    padding: spacing.md,
+  list: { paddingBottom: spacing.lg },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    backgroundColor: colors.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 12,
     marginBottom: spacing.sm,
   },
-  readCard: {
-    opacity: 0.75,
-  },
-  cardHead: {
-    flexDirection: 'row',
+  unreadRow: { backgroundColor: '#ECF3E7', borderColor: '#DAE5D4' },
+  pressedRow: { opacity: 0.75 },
+  iconWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#E4EDDE',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 4,
+    justifyContent: 'center',
   },
-  cardTitle: {
-    color: '#1E1E1E',
-    fontSize: 17,
-    lineHeight: 22,
-    fontWeight: '800',
-    flex: 1,
-    marginRight: spacing.sm,
-  },
-  cardTime: {
-    color: '#7C7770',
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '600',
-  },
-  cardBody: {
-    color: '#4A4741',
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '500',
-  },
-  unread: {
-    marginTop: 6,
-    color: '#0F8F49',
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '700',
-  },
-  emptyWrap: {
-    paddingVertical: 40,
-    alignItems: 'center',
-  },
-  emptyText: {
-    color: colors.muted,
-    fontSize: 16,
-    fontWeight: '600',
-  },
+  copy: { flex: 1, minWidth: 0 },
+  activity: { color: colors.text, fontSize: 15, lineHeight: 21 },
+  actorName: { fontWeight: '700' },
+  preview: { color: colors.muted, fontSize: 14, lineHeight: 19, marginTop: 2 },
+  meta: { alignItems: 'flex-end', maxWidth: '25%', paddingTop: 2, gap: spacing.xs },
+  date: { color: colors.muted, fontSize: 12, lineHeight: 16 },
+  dot: { backgroundColor: colors.primary, width: 7, height: 7, borderRadius: 4 },
+  emptyWrap: { paddingVertical: 40, alignItems: 'center' },
+  retry: { color: colors.primary, fontSize: 14, fontWeight: '600', marginTop: spacing.sm },
 });

@@ -1,11 +1,12 @@
 import { Feather } from '@expo/vector-icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
 import { Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
-import { uploadPostImage } from '@/api/post-images';
+import { PostPhotoError, uploadPostImage } from '@/api/post-images';
 import { ResourcesApi } from '@/api/resources';
 
 type Props = {
@@ -35,7 +36,7 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
           imageUrl = await uploadPostImage(photo);
           setUploadedUrl(imageUrl);
         } catch (error) {
-          setMessage('Couldn’t upload the photo. Try again, choose another photo, or remove it to post without it.');
+          setMessage(error instanceof PostPhotoError ? error.message : 'Couldn’t upload the photo. Try again or choose a different photo.');
           throw error;
         } finally {
           setUploading(false);
@@ -44,7 +45,10 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
       try {
         await ResourcesApi.createPost({ content: draft.trim(), ...(imageUrl ? { imageUrl } : {}) });
       } catch (error) {
-        setMessage('Couldn’t publish your post. Your draft is still here—try again.');
+        const status = isAxiosError(error) ? error.response?.status : undefined;
+        setMessage(status === 401
+          ? 'Your session expired. Sign back in to publish.'
+          : 'Couldn’t publish your post' + (status ? ` (HTTP ${status})` : '') + '. Your draft is still here.');
         throw error;
       }
     },
@@ -90,74 +94,77 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
 
   return (
     <Modal visible={visible} presentationStyle="fullScreen" animationType="slide" onRequestClose={close}>
-      <SafeAreaView style={styles.safe}>
-        <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <View style={styles.header}>
-            <Pressable style={styles.close} accessibilityLabel="Close post composer" accessibilityRole="button" onPress={close} disabled={busy}>
-              <Feather name="x" size={22} color={colors.text} />
-            </Pressable>
-            <Text accessibilityRole="header" style={styles.title}>New post</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !canPost, busy: publish.isPending }}
-              disabled={!canPost}
-              onPress={() => {
-                if (!canPost) return;
-                Keyboard.dismiss();
-                setMessage(undefined);
-                publish.mutate();
-              }}
-              style={[styles.postButton, !canPost && styles.disabledButton]}
-            >
-              <Text style={[styles.postButtonText, !canPost && styles.disabledButtonText]}>{uploading ? 'Uploading…' : publish.isPending ? 'Posting…' : 'Post'}</Text>
-            </Pressable>
-          </View>
-
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
-            <View style={styles.author}>
-              <Avatar name={authorName} uri={profile?.avatarUrl} size={40} />
-              <View style={styles.authorCopy}>
-                <Text style={styles.authorName} numberOfLines={1}>{authorName}</Text>
-                <Text style={styles.hint}>Posting to your feed</Text>
-              </View>
+      <SafeAreaProvider style={styles.flex}>
+        <SafeAreaView style={styles.safe}>
+          <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+            <View style={styles.header}>
+              <Pressable style={styles.close} accessibilityLabel="Close post composer" accessibilityRole="button" onPress={close} disabled={busy}>
+                <Feather name="x" size={22} color={colors.text} />
+              </Pressable>
+              <Text accessibilityRole="header" style={styles.title}>New post</Text>
             </View>
-            <TextInput
-              value={draft}
-              onChangeText={setDraft}
-              multiline
-              editable={!publish.isPending}
-              accessibilityLabel="Post text"
-              placeholder="Share an update, a question, or a win…"
-              placeholderTextColor={colors.muted}
-              style={styles.input}
-            />
-            {photo && (
-              <View style={styles.preview}>
-                <Image accessibilityLabel="Selected photo preview" accessible source={{ uri: photo.uri }} style={styles.photo} resizeMode="contain" />
+
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+              <View style={styles.author}>
+                <Avatar name={authorName} uri={profile?.avatarUrl} size={40} />
+                <View style={styles.authorCopy}>
+                  <Text style={styles.authorName} numberOfLines={1}>{authorName}</Text>
+                  <Text style={styles.hint}>Posting to your feed</Text>
+                </View>
+              </View>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                multiline
+                editable={!publish.isPending}
+                accessibilityLabel="Post text"
+                placeholder="Share an update, a question, or a win…"
+                placeholderTextColor={colors.muted}
+                style={styles.input}
+              />
+              {photo && (
+                <View style={styles.preview}>
+                  <Image accessibilityLabel="Selected photo preview" accessible source={{ uri: photo.uri }} style={styles.photo} resizeMode="contain" />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove photo"
+                    disabled={busy}
+                    style={styles.remove}
+                    hitSlop={6}
+                    onPress={() => { setPhoto(null); setUploadedUrl(undefined); setMessage(undefined); }}
+                  >
+                    <Feather name="x" size={18} color={colors.surface} />
+                  </Pressable>
+                </View>
+              )}
+            </ScrollView>
+
+            <View style={styles.footer}>
+              {!!message && <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.error}>{message}</Text>}
+              <View style={styles.toolbar}>
+                <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void choosePhoto(); }} style={[styles.addPhoto, busy && styles.busyPhoto]}>
+                  <Feather name="image" size={19} color={colors.primary} />
+                  <Text style={styles.addPhotoLabel}>{photo ? 'Change photo' : 'Add photo'}</Text>
+                </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Remove photo"
-                  disabled={busy}
-                  style={styles.remove}
-                  hitSlop={6}
-                  onPress={() => { setPhoto(null); setUploadedUrl(undefined); setMessage(undefined); }}
+                  accessibilityState={{ disabled: !canPost, busy: publish.isPending }}
+                  disabled={!canPost}
+                  onPress={() => {
+                    if (!canPost) return;
+                    Keyboard.dismiss();
+                    setMessage(undefined);
+                    publish.mutate();
+                  }}
+                  style={[styles.postButton, !canPost && styles.disabledButton]}
                 >
-                  <Feather name="x" size={18} color={colors.surface} />
+                  <Text style={[styles.postButtonText, !canPost && styles.disabledButtonText]}>{uploading ? 'Uploading…' : publish.isPending ? 'Posting…' : 'Post'}</Text>
                 </Pressable>
               </View>
-            )}
-            {!!message && <Text accessibilityLiveRegion="polite" style={styles.error}>{message}</Text>}
-          </ScrollView>
-
-          <View style={styles.toolbar}>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void choosePhoto(); }} style={[styles.addPhoto, busy && styles.busyPhoto]}>
-              <Feather name="image" size={19} color={colors.primary} />
-              <Text style={styles.addPhotoLabel}>{photo ? 'Change photo' : 'Add photo'}</Text>
-            </Pressable>
-            <Text style={styles.hint}>{photo ? '1 photo attached' : 'Optional · 1 photo'}</Text>
-          </View>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
+            </View>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
@@ -168,7 +175,7 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', minHeight: 60, gap: spacing.sm, alignItems: 'center', paddingHorizontal: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   close: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: colors.card },
   title: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: '700', color: colors.text },
-  postButton: { backgroundColor: colors.primary, borderRadius: radius.pill, minWidth: 78, minHeight: 42, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' },
+  postButton: { backgroundColor: colors.primary, borderRadius: radius.pill, minWidth: 90, minHeight: 44, paddingHorizontal: spacing.md, alignItems: 'center', justifyContent: 'center' },
   postButtonText: { fontSize: 15, fontWeight: '700', color: colors.surface },
   disabledButton: { backgroundColor: '#E8E5DC' },
   disabledButtonText: { color: colors.muted },
@@ -181,9 +188,10 @@ const styles = StyleSheet.create({
   preview: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: '#EAE6DC' },
   photo: { width: '100%', height: 220 },
   remove: { position: 'absolute', right: spacing.sm, top: spacing.sm, width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2E332F' },
-  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },
+  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   addPhoto: { minHeight: 44, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, backgroundColor: '#E7F1E3', borderRadius: radius.pill },
   addPhotoLabel: { color: '#16652B', fontSize: 14, fontWeight: '700' },
   busyPhoto: { opacity: 0.6 },
-  error: { color: '#9A302F', fontSize: 14, lineHeight: 20 },
+  error: { color: '#9A302F', fontSize: 14, lineHeight: 20, marginHorizontal: spacing.lg, marginTop: spacing.sm },
 });

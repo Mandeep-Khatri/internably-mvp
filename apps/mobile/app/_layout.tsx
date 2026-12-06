@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Text, TextInput } from 'react-native';
 import { queryClient } from '@/lib/query-client';
 import { useAuthStore } from '@/store/auth-store';
+import LiveMessages from '@/screens/messages/LiveMessages';
 
 export default function RootLayout() {
   const hydrate = useAuthStore((s) => s.hydrate);
@@ -31,7 +32,9 @@ export default function RootLayout() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <Stack screenOptions={{ headerShown: false }} />
+      <LiveMessages>
+        <Stack screenOptions={{ headerShown: false }} />
+      </LiveMessages>
     </QueryClientProvider>
   );
 }

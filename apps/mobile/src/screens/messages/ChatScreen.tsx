@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from 'expo-router';
-import React, { useMemo, useRef, useState } from 'react';
+import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import { useLiveMessages } from './LiveMessages';
+import { useChatTyping } from './useChatTyping';
 
 type ChatUser = {
   id?: string;
@@ -33,7 +35,6 @@ type ChatMessage = {
   } | null;
 };
 
-type Conversation = { id: string; members?: Array<{ user?: ChatUser | null }> };
 const AVATAR_SIZE = 30;
 const ANCHOR = { minIndexForVisible: 0, autoscrollToTopThreshold: 64 };
 
@@ -57,11 +58,15 @@ export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const conversationId = typeof id === 'string' ? id : '';
   const [content, setContent] = useState('');
+  const focused = useIsFocused();
+  const { foreground } = useLiveMessages();
+  const visible = focused && foreground;
+  const { isPeerTyping, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
   const list = useRef<FlatList<ChatMessage>>(null);
   const qc = useQueryClient();
   const queryKey = ['messages', conversationId];
   const me = useQuery<{ id: string }>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
-  const conversations = useQuery<Conversation[]>({ queryKey: ['conversations'], queryFn: ResourcesApi.conversations });
+  const conversations = useQuery({ queryKey: ['conversations'], queryFn: ResourcesApi.conversations });
   const query = useQuery<ChatMessage[]>({
     queryKey,
     queryFn: async () => (await api.get('/conversations/' + conversationId + '/messages')).data,
@@ -69,6 +74,12 @@ export default function ChatScreen() {
     refetchOnMount: 'always',
   });
   const meId = me.data?.id;
+  const { mutate: markRead } = useMutation({
+    mutationFn: ({ threadId, messageId }: { threadId: string; messageId: string }) =>
+      ResourcesApi.markConversationRead(threadId, messageId),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['conversations'] }); },
+    retry: 1,
+  });
 
   const sendMutation = useMutation({
     mutationFn: async (text: string) => (await api.post<ChatMessage>(
@@ -89,6 +100,10 @@ export default function ChatScreen() {
 
   // The API is oldest-first. Offset zero of the inverted list is the latest message at the bottom.
   const newestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
+  const latestIncoming = meId ? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.id : undefined;
+  useEffect(() => {
+    if (visible && conversationId && latestIncoming) markRead({ threadId: conversationId, messageId: latestIncoming });
+  }, [conversationId, latestIncoming, markRead, visible]);
   const peer = meId
     ? conversations.data?.find((item) => item.id === conversationId)?.members
         ?.find(({ user }) => user?.id && user.id !== meId)?.user
@@ -196,11 +211,20 @@ export default function ChatScreen() {
       )}
 
       <View style={styles.footer}>
+        {isPeerTyping && (
+          <Text accessibilityLiveRegion="polite" style={styles.typing} numberOfLines={1}>
+            {peerName ? peerName + ' is typing…' : 'Typing…'}
+          </Text>
+        )}
         {sendMutation.isError && <Text accessibilityLiveRegion="polite" style={styles.sendError}>Message wasn’t sent. Try again.</Text>}
         <View style={styles.composer}>
           <TextInput
             value={content}
-            onChangeText={setContent}
+            onChangeText={(text) => {
+              setContent(text);
+              updateTyping(Boolean(text.trim()));
+            }}
+            onBlur={stopTyping}
             accessibilityLabel="Write a message"
             placeholder="Write a message…"
             placeholderTextColor={colors.muted}
@@ -214,7 +238,12 @@ export default function ChatScreen() {
             accessibilityLabel={sendMutation.isPending ? 'Sending message' : 'Send message'}
             accessibilityState={{ disabled: !canSend }}
             disabled={!canSend}
-            onPress={() => { if (canSend) sendMutation.mutate(trimmed); }}
+            onPress={() => {
+              if (canSend) {
+                stopTyping();
+                sendMutation.mutate(trimmed);
+              }
+            }}
             style={({ pressed }) => [styles.send, !canSend && styles.sendDisabled, pressed && styles.sendPressed]}
           >
             {sendMutation.isPending ? <ActivityIndicator size="small" color={colors.primary} /> : (
@@ -267,6 +296,7 @@ const styles = StyleSheet.create({
   emptyText: { color: colors.muted, fontSize: 14, textAlign: 'center' },
   retry: { color: colors.primary, fontSize: 14, fontWeight: '600', marginTop: spacing.sm },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },
+  typing: { color: colors.muted, fontSize: 13, paddingHorizontal: spacing.md, paddingTop: spacing.xs },
   composer: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   input: {
     flex: 1,

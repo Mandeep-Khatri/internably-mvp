@@ -17,3 +17,10 @@ export class SendMessageDto {
   @IsNotEmpty()
   sharedPostId?: string;
 }
+
+export class MarkConversationReadDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  messageId!: string;
+}

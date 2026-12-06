@@ -1,5 +1,19 @@
 import { api } from './client';
 
+export type ConversationSummary = {
+  id: string;
+  updatedAt?: string;
+  hasUnread?: boolean;
+  members?: Array<{
+    user?: {
+      id: string;
+      username?: string | null;
+      profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
+    };
+  }>;
+  messages?: Array<{ content?: string | null; createdAt?: string }>;
+};
+
 export const ResourcesApi = {
   feed: async () => (await api.get('/posts/feed')).data,
   groups: async () => (await api.get('/groups')).data,
@@ -17,7 +31,9 @@ export const ResourcesApi = {
   blockedUsers: async () => (await api.get('/connections/blocked')).data,
   unblockUser: async (userId: string) => (await api.delete(`/connections/block/${userId}`)).data,
   notifications: async () => (await api.get('/notifications')).data,
-  conversations: async () => (await api.get('/conversations')).data,
+  conversations: async () => (await api.get<ConversationSummary[]>('/conversations')).data,
+  markConversationRead: async (conversationId: string, messageId: string) =>
+    (await api.post(`/conversations/${conversationId}/read`, { messageId })).data,
   createConversation: async (peerId: string) => (await api.post('/conversations', { peerId })).data,
   sendMessage: async (
     conversationId: string,

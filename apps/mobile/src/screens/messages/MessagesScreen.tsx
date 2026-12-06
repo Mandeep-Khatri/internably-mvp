@@ -4,33 +4,19 @@ import React, { useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
-
-type Conversation = {
-  id: string;
-  updatedAt?: string;
-  members?: Array<{
-    user?: {
-      id: string;
-      profile?: {
-        firstName?: string | null;
-        lastName?: string | null;
-        avatarUrl?: string | null;
-      };
-    };
-  }>;
-  messages?: Array<{
-    content?: string | null;
-    createdAt?: string;
-  }>;
-};
 
 function formatDate(ts?: string) {
   if (!ts) return '';
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function latestActivity(conversation: Conversation) {
+  const date = conversation.messages?.[0]?.createdAt ?? conversation.updatedAt;
+  return (date && Date.parse(date)) || 0;
 }
 
 function conversationPeer(c: Conversation, meId?: string) {
@@ -65,8 +51,9 @@ export default function MessagesScreen() {
   const conversations = listQuery.data ?? [];
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return conversations;
-    return conversations.filter((item) => {
+    const sorted = [...conversations].sort((a, b) => latestActivity(b) - latestActivity(a));
+    if (!q) return sorted;
+    return sorted.filter((item) => {
       const target = `${conversationName(item, meId)} ${item.messages?.[0]?.content ?? ''}`.toLowerCase();
       return target.includes(q);
     });
@@ -114,14 +101,16 @@ export default function MessagesScreen() {
           return (
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={item.hasUnread ? name + ', unread conversation' : undefined}
               onPress={() => router.push(`/messages/${item.id}`)}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
             >
               <Avatar name={name} uri={conversationAvatar(item, meId)} size={AVATAR_SIZE} />
               <View style={styles.mainCol}>
                 <View style={styles.rowTop}>
-                  <Text numberOfLines={1} style={styles.name}>{name}</Text>
+                  <Text numberOfLines={1} style={[styles.name, item.hasUnread && styles.unreadText]}>{name}</Text>
                   {!!date && <Text numberOfLines={1} style={styles.date}>{date}</Text>}
+                  {!!item.hasUnread && <View style={styles.unreadDot} />}
                 </View>
                 <Text numberOfLines={1} style={styles.message}>{lastMessage}</Text>
               </View>
@@ -238,6 +227,8 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
+  unreadText: { fontWeight: '700' },
+  unreadDot: { width: 8, height: 8, borderRadius: 4, alignSelf: 'center', backgroundColor: colors.primary },
   date: {
     maxWidth: '40%',
     color: colors.muted,

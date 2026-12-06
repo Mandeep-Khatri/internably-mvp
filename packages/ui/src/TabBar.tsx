@@ -48,7 +48,7 @@ export function HomeTabIcon({ focused }: { focused: boolean }) {
   );
 }
 
-export function MessagesTabIcon({ focused }: { focused: boolean }) {
+export function MessagesTabIcon({ focused, unread }: { focused: boolean; unread?: number }) {
   return (
     <IconContainer focused={focused}>
       <Ionicons
@@ -56,6 +56,11 @@ export function MessagesTabIcon({ focused }: { focused: boolean }) {
         size={ICON_SIZE}
         color={focused ? '#FFFFFF' : INACTIVE_GRAY}
       />
+      {!!unread && (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text>
+        </View>
+      )}
     </IconContainer>
   );
 }
@@ -97,6 +102,8 @@ export const TabBar = React.memo(function TabBar({
       {visibleRoutes.map((route) => {
         const focused = activeRouteKey === route.key;
         const options = descriptors[route.key]?.options;
+        const unread = route.name === 'messages' && typeof options?.tabBarBadge === 'number' && options.tabBarBadge > 0
+          ? options.tabBarBadge as number : undefined;
 
         const tabBarLabel = options?.tabBarLabel;
         const label =
@@ -118,11 +125,15 @@ export const TabBar = React.memo(function TabBar({
         };
 
         return (
-          <Pressable key={route.key} onPress={onPress} style={styles.item}>
+          <Pressable
+            key={route.key} onPress={onPress} style={styles.item}
+            accessibilityRole="tab" accessibilityState={{ selected: focused }}
+            accessibilityLabel={unread ? `${label}, ${unread} unread chat${unread === 1 ? '' : 's'}` : label}
+          >
             {route.name === 'home' ? (
               <HomeTabIcon focused={focused} />
             ) : route.name === 'messages' ? (
-              <MessagesTabIcon focused={focused} />
+              <MessagesTabIcon focused={focused} unread={unread} />
             ) : route.name === 'grow' ? (
               <NetworkTabIcon focused={focused} />
             ) : route.name === 'profile' ? (
@@ -165,6 +176,13 @@ const styles = StyleSheet.create({
   iconWrapFocused: {
     backgroundColor: ACTIVE_GREEN,
   },
+  badge: {
+    position: 'absolute', top: -3, left: 23,
+    minWidth: 19, height: 19, paddingHorizontal: 3, borderRadius: 10,
+    borderWidth: 1, borderColor: colors.background, backgroundColor: '#C33035',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  badgeText: { color: colors.surface, fontSize: 10, fontWeight: '700' },
   label: {
     color: '#3B3B3B',
     ...typography.caption,

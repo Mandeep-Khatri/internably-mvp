@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -8,16 +7,20 @@ import { MessageType, NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SendMessageDto } from './dto/messages.dto';
+import { MessagesGateway } from './messages.gateway';
+import { MessageAccessService } from './message-access.service';
 
 @Injectable()
 export class MessagesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
+    private readonly messagesGateway: MessagesGateway,
+    private readonly messageAccess: MessageAccessService,
   ) {}
 
-  conversations(userId: string) {
-    return this.prisma.conversation.findMany({
+  async conversations(userId: string) {
+    const conversations = await this.prisma.conversation.findMany({
       where: { members: { some: { userId } } },
       include: {
         members: { include: { user: { include: { profile: true } } } },
@@ -29,10 +32,27 @@ export class MessagesService {
       },
       orderBy: { createdAt: 'desc' },
     });
+    if (!conversations.length) return [];
+
+    // Use the latest incoming message, not the most recent preview (which may be our own).
+    const incoming = await this.prisma.message.groupBy({
+      by: ['conversationId'],
+      where: {
+        conversationId: { in: conversations.map(({ id }) => id) },
+        senderId: { not: userId },
+      },
+      _max: { createdAt: true },
+    });
+    const latestIncoming = new Map(incoming.map((row) => [row.conversationId, row._max.createdAt]));
+    return conversations.map((conversation) => {
+      const latest = latestIncoming.get(conversation.id);
+      const lastReadAt = conversation.members.find((member) => member.userId === userId)?.lastReadAt;
+      return { ...conversation, hasUnread: !!latest && (!lastReadAt || latest > lastReadAt) };
+    });
   }
 
   async createConversation(userId: string, peerId: string) {
-    await this.assertCanMessage(userId, peerId);
+    await this.messageAccess.assertCanMessage(userId, peerId);
 
     const candidates = await this.prisma.conversation.findMany({
       where: {
@@ -81,25 +101,31 @@ export class MessagesService {
     });
   }
 
+  async markRead(userId: string, conversationId: string, messageId: string) {
+    const message = await this.prisma.message.findFirst({
+      where: { id: messageId, conversationId, conversation: { members: { some: { userId } } } },
+      select: { createdAt: true },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+
+    // Never clear a newer message that arrived while the read request was in flight.
+    const { count } = await this.prisma.conversationMember.updateMany({
+      where: {
+        conversationId, userId,
+        OR: [{ lastReadAt: null }, { lastReadAt: { lt: message.createdAt } }],
+      },
+      data: { lastReadAt: message.createdAt },
+    });
+    if (count) this.messagesGateway.emitRead(userId, conversationId);
+    return { ok: true };
+  }
+
   async sendMessage(
     userId: string,
     conversationId: string,
     dto: SendMessageDto,
   ) {
-    const conversation = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
-      include: { members: true },
-    });
-    if (!conversation || !conversation.members.some((member) => member.userId === userId)) {
-      throw new NotFoundException('Conversation not found');
-    }
-
-    const peerIds = conversation.members
-      .map((member) => member.userId)
-      .filter((memberId) => memberId !== userId);
-    if (!peerIds.length) throw new BadRequestException('Conversation has no recipient');
-
-    await Promise.all(peerIds.map((peerId) => this.assertCanMessage(userId, peerId)));
+    const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
 
     const content = dto.content?.trim() ?? '';
     const sharedPostId = dto.sharedPostId?.trim() || undefined;
@@ -152,34 +178,17 @@ export class MessagesService {
       })),
     );
 
+    const sender = message.sender;
+    const senderName = [sender?.profile?.firstName, sender?.profile?.lastName]
+      .map((part) => part?.trim()).filter(Boolean).join(' ') || sender?.username || 'A connection';
+    this.messagesGateway.emitMessage(peerIds, {
+      conversationId,
+      messageId: message.id,
+      type: message.type,
+      senderName,
+      senderAvatarUrl: sender?.profile?.avatarUrl,
+    });
+
     return message;
-  }
-
-  private async assertCanMessage(userId: string, peerId: string) {
-    if (userId === peerId) {
-      throw new BadRequestException('Cannot message yourself');
-    }
-
-    const userAId = userId < peerId ? userId : peerId;
-    const userBId = userId < peerId ? peerId : userId;
-    const [connection, blocked] = await Promise.all([
-      this.prisma.connection.findUnique({
-        where: { userAId_userBId: { userAId, userBId } },
-        select: { id: true },
-      }),
-      this.prisma.block.findFirst({
-        where: {
-          OR: [
-            { blockerId: userId, blockedId: peerId },
-            { blockerId: peerId, blockedId: userId },
-          ],
-        },
-        select: { id: true },
-      }),
-    ]);
-
-    if (!connection || blocked) {
-      throw new ForbiddenException('You can only message accepted connections');
-    }
   }
 }

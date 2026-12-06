@@ -140,6 +140,7 @@ export class MessagesService {
     await this.notificationsService.createMany(
       peerIds.map((peerId) => ({
         userId: peerId,
+        actorId: userId,
         type: NotificationType.MESSAGE,
         title: isPostShare ? 'New shared post' : 'New message',
         body: isPostShare

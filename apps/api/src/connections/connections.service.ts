@@ -32,7 +32,7 @@ export class ConnectionsService {
       'New connection request',
       'Someone wants to connect with you on Internably.',
       request.id,
-      { kind: 'connection_request', requestId: request.id },
+      { actorId: userId, pushData: { kind: 'connection_request', requestId: request.id } },
     );
     return request;
   }
@@ -56,7 +56,7 @@ export class ConnectionsService {
       'Connection request accepted',
       'Your connection request was accepted.',
       request.id,
-      { kind: 'connection_accepted', requestId: request.id },
+      { actorId: userId, pushData: { kind: 'connection_accepted', requestId: request.id } },
     );
 
     return { success: true };

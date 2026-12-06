@@ -108,7 +108,7 @@ export class PostsService {
         'New like',
         'Someone liked your post.',
         postId,
-        { kind: 'post_like', postId },
+        { actorId: userId, pushData: { kind: 'post_like', postId } },
       );
     }
     return like;
@@ -140,7 +140,7 @@ export class PostsService {
         'New comment',
         'Someone commented on your post.',
         postId,
-        { kind: 'post_comment', postId },
+        { actorId: userId, pushData: { kind: 'post_comment', postId } },
       );
     }
     return comment;

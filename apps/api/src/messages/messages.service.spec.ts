@@ -75,6 +75,7 @@ describe('MessagesService', () => {
     expect(notifications.createMany).toHaveBeenCalledWith([
       expect.objectContaining({
         userId: 'user-b',
+        actorId: 'user-a',
         body: 'A connection shared a post with you.',
       }),
     ]);

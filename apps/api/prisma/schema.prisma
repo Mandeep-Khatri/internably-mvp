@@ -84,7 +84,8 @@ model User {
   likes              Like[]
   conversations      ConversationMember[]
   messages           Message[]
-  notifications      Notification[]
+  notifications      Notification[]       @relation("NotificationRecipient")
+  notificationsSent  Notification[]       @relation("NotificationActor")
   pushDevices        PushDevice[]
   groupsOwned        Group[]              @relation("groupOwner")
   groupMemberships   GroupMember[]
@@ -368,6 +369,7 @@ model Message {
 model Notification {
   id             String           @id @default(cuid())
   userId         String
+  actorId        String?
   type           NotificationType
   title          String
   body           String
@@ -375,9 +377,11 @@ model Notification {
   isRead         Boolean          @default(false)
   createdAt      DateTime         @default(now())
 
-  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           User             @relation("NotificationRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor          User?            @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([userId, isRead, createdAt])
+  @@index([actorId])
 }
 
 model PushDevice {

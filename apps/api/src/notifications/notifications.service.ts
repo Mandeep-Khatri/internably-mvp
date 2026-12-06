@@ -2,6 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
+type NotificationDetails = {
+  actorId?: string;
+  pushData?: Record<string, string>;
+};
+
 @Injectable()
 export class NotificationsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -9,6 +14,14 @@ export class NotificationsService {
   list(userId: string) {
     return this.prisma.notification.findMany({
       where: { userId },
+      include: {
+        actor: {
+          select: {
+            username: true,
+            profile: { select: { firstName: true, lastName: true, avatarUrl: true } },
+          },
+        },
+      },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -56,7 +69,7 @@ export class NotificationsService {
     title: string,
     body: string,
     entityId?: string,
-    pushData?: Record<string, string>,
+    details?: NotificationDetails,
   ) {
     const notification = await this.prisma.notification.create({
       data: {
@@ -65,20 +78,20 @@ export class NotificationsService {
         title,
         body,
         entityId,
+        actorId: details?.actorId,
       },
     });
-    await this.sendPushToUsers([userId], title, body, pushData);
+    await this.sendPushToUsers([userId], title, body, details?.pushData);
     return notification;
   }
 
   async createMany(
-    entries: Array<{
+    entries: Array<NotificationDetails & {
       userId: string;
       type: NotificationType;
       title: string;
       body: string;
       entityId?: string;
-      pushData?: Record<string, string>;
     }>,
   ) {
     if (entries.length === 0) return { count: 0 };
@@ -91,6 +104,7 @@ export class NotificationsService {
             title: entry.title,
             body: entry.body,
             entityId: entry.entityId,
+            actorId: entry.actorId,
           },
         }),
       ),

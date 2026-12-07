@@ -1,0 +1,10 @@
+# Internably Sign in with Apple rollout
+
+Apple supplies a login identity; Internably separately verifies school inbox access. The app does not request the Apple Account email or use it for linking. Keep the same `.edu` and 18+ checks for new users. Existing users sign in as usual, then link Apple in Settings.
+
+1. In the Apple Developer account for Internably, LLC, enable **Sign in with Apple** on the existing iOS App ID (`com.mandeepkhatri.internably`). Configure a Sign in with Apple key associated with that App ID and keep the `.p8` private key secure.
+2. On the API service, set `APPLE_CLIENT_ID=com.mandeepkhatri.internably`, the Apple Developer team and signing key identifiers (`APPLE_TEAM_ID` and `APPLE_KEY_ID`), the `.p8` PEM in `APPLE_PRIVATE_KEY`, and a stable, random 32-byte base64 `APPLE_TOKEN_ENCRYPTION_KEY` as private environment variables. Never add key values to git or to an `EXPO_PUBLIC_` variable. Keep email code delivery configured.
+3. Deploy the API with `npm run prisma:deploy --workspace=@internably/api`. Enable `APPLE_SIGN_IN_ENABLED=true` only after the new migration is applied and the credentials are configured. `GET /api/auth/apple/status` should then return `enabled: true`.
+4. Build and sign a new iOS/TestFlight build from the paired mobile branch (`fix/apple-sign-in-mobile`). The provisioning profile must include the Sign in with Apple entitlement. Keep the build internal until device testing is complete.
+
+Device checks: a personal Apple Account without a school address cannot join; an eligible new user can enter a separate `.edu` address, confirm 18+, verify their school code, and log back in with Apple; an existing student can link Apple while signed into Settings and retain their existing data. Verify that cancellation does not sign the user in, that codes cannot be reused, and that deleting an Apple-linked Internably account revokes Apple access. If Apple’s revocation endpoint is unavailable, the account is still deleted and the app explains how to remove the connection in Apple Account settings.

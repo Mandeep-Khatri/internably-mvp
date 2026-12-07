@@ -1,11 +1,13 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { AppleAuthService } from '../auth/apple-auth.service';
 import { UpdateMeDto } from './dto/users.dto';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(UsersService.name);
+  constructor(private readonly prisma: PrismaService, private readonly apple: AppleAuthService) {}
 
   me(userId: string) {
     return this.prisma.user.findUnique({
@@ -85,7 +87,7 @@ export class UsersService {
   async deleteMe(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { email: true },
+      select: { email: true, appleIdentity: { select: { subject: true, refreshTokenCiphertext: true } } },
     });
 
     if (!user) {
@@ -101,6 +103,14 @@ export class UsersService {
       this.prisma.user.delete({ where: { id: userId } }),
     ]);
 
+    if (user.appleIdentity) {
+      try {
+        await this.apple.revoke(user.appleIdentity.subject, user.appleIdentity.refreshTokenCiphertext);
+      } catch {
+        this.logger.warn('Could not revoke Apple access after account deletion.');
+        return { success: true, appleRevocationPending: true };
+      }
+    }
     return { success: true };
   }
 

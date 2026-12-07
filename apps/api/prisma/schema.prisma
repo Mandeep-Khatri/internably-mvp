@@ -75,6 +75,7 @@ model User {
 
   profile            Profile?
   emailVerificationCode EmailVerificationCode?
+  appleIdentity      AppleIdentity?
   refreshTokens      RefreshToken[]
   sentConnectionRequests     ConnectionRequest[] @relation("sentRequests")
   receivedConnectionRequests ConnectionRequest[] @relation("receivedRequests")
@@ -116,6 +117,26 @@ model PendingEmailSignup {
   expiresAt    DateTime
   requestedAt  DateTime
   attempts     Int      @default(0)
+  appleSignupHash String? @unique
+}
+
+model AppleAuthNonce {
+  hash       String   @id
+  linkUserId String?
+  expiresAt  DateTime
+
+  @@index([expiresAt])
+}
+
+model AppleIdentity {
+  subject                String   @id
+  userId                 String?  @unique
+  refreshTokenCiphertext String
+  signupTokenHash        String?  @unique
+  signupExpiresAt        DateTime?
+  user                   User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([signupExpiresAt])
 }
 
 model Profile {

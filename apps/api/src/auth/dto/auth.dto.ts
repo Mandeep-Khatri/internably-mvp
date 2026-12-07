@@ -96,3 +96,38 @@ export class GoogleAuthDto {
   @IsBoolean()
   ageConfirmed?: boolean;
 }
+
+export class AppleAuthDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  nonce!: string;
+
+  @IsString()
+  @MaxLength(8192)
+  @Matches(/^[\w-]+\.[\w-]+\.[\w-]+$/)
+  identityToken!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2048)
+  authorizationCode!: string;
+}
+
+export class AppleSignupDto extends ResendVerificationDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  signupToken!: string;
+
+  @IsBoolean()
+  ageConfirmed!: boolean;
+}
+
+export class VerifyAppleSignupDto extends AppleSignupDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/)
+  signupAttempt!: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/)
+  code!: string;
+}

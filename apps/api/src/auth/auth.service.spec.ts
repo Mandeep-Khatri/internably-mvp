@@ -39,7 +39,7 @@ describe('AuthService', () => {
     prisma.user.update.mockResolvedValue({});
     prisma.refreshToken.updateMany.mockResolvedValue({ count: 1 });
     prisma.$transaction.mockResolvedValue([]);
-    service = new AuthService(prisma as never, jwtService as never);
+    service = new AuthService(prisma as never, jwtService as never, {} as never);
   });
 
   afterEach(() => {
@@ -144,9 +144,9 @@ describe('AuthService', () => {
     prisma.pendingEmailSignup.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     await expect(service.verifyEmailCode(email, code!, signupAttempt, true))
       .resolves.toMatchObject({ message: 'Email verified and account created. You can now log in.' });
-    expect(prisma.user.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    expect(prisma.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
       email, username: 'studentone', passwordHash: pending.passwordHash, isApproved: true, isVerified: true,
-    }) });
+    }) }));
 
     await expect(service.verifyEmailCode(email, code!, signupAttempt, true)).rejects.toThrow('Invalid or expired verification code');
     expect(prisma.user.create).toHaveBeenCalledTimes(1);
@@ -179,6 +179,7 @@ describe('AuthService', () => {
     expect(prisma.pendingEmailSignup.updateMany).toHaveBeenCalledWith({
       where: {
         email,
+        appleSignupHash: null,
         attemptHash: crypto.createHash('sha256').update(attempt).digest('hex'),
         requestedAt: { lte: expect.any(Date) },
       },

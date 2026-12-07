@@ -1,6 +1,8 @@
 import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import {
+  AppleAuthDto,
+  AppleSignupDto,
   ForgotPasswordDto,
   GoogleAuthDto,
   LoginDto,
@@ -12,6 +14,7 @@ import {
   ResetPasswordDto,
   VerifyEmailCodeDto,
   VerifyEmailDto,
+  VerifyAppleSignupDto,
 } from './dto/auth.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -33,6 +36,49 @@ export class AuthController {
   @Post('google')
   google(@Body() dto: GoogleAuthDto) {
     return this.authService.googleAuth(dto.idToken, dto.ageConfirmed);
+  }
+
+  @Get('apple/status')
+  appleStatus() {
+    return this.authService.appleStatus();
+  }
+
+  @Post('apple/challenge')
+  appleChallenge() {
+    return this.authService.appleChallenge();
+  }
+
+  @Post('apple')
+  appleLogin(@Body() dto: AppleAuthDto) {
+    return this.authService.appleLogin(dto);
+  }
+
+  @Post('apple/signup')
+  startAppleSignup(@Body() dto: AppleSignupDto) {
+    return this.authService.startAppleSignup(dto);
+  }
+
+  @Post('apple/signup/verify')
+  verifyAppleSignup(@Body() dto: VerifyAppleSignupDto) {
+    return this.authService.verifyAppleSignup(dto);
+  }
+
+  @Get('apple/link')
+  @UseGuards(JwtAuthGuard)
+  appleLinkStatus(@CurrentUser() user: { sub: string }) {
+    return this.authService.appleLinkStatus(user.sub);
+  }
+
+  @Post('apple/link/challenge')
+  @UseGuards(JwtAuthGuard)
+  appleLinkChallenge(@CurrentUser() user: { sub: string }) {
+    return this.authService.appleChallenge(user.sub);
+  }
+
+  @Post('apple/link')
+  @UseGuards(JwtAuthGuard)
+  linkApple(@CurrentUser() user: { sub: string }, @Body() dto: AppleAuthDto) {
+    return this.authService.linkApple(user.sub, dto);
   }
 
   @Get('verify-email')

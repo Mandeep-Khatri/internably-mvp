@@ -1,19 +1,25 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { requireAdultConfirmation } from '../common/eligibility';
 import { PrismaService } from '../prisma/prisma.service';
-import { LoginDto, RegisterDto } from './dto/auth.dto';
+import { AppleAuthService, appleTokenHash } from './apple-auth.service';
+import { AppleAuthDto, AppleSignupDto, LoginDto, RegisterDto, VerifyAppleSignupDto } from './dto/auth.dto';
 
 const EMAIL_CODE_TTL_MS = 15 * 60_000;
 const EMAIL_CODE_RESEND_MS = 60_000;
 const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const APPLE_SIGNUP_TTL_MS = 30 * 60_000;
+const appleUserSelect = { id: true, email: true, role: true, isVerified: true, isApproved: true } as const;
+type AppleUser = Prisma.UserGetPayload<{ select: typeof appleUserSelect }>;
 
 type GoogleTokenInfo = {
   sub?: string;
@@ -31,6 +37,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+    private readonly apple: AppleAuthService,
   ) {}
 
   private readonly studentOnlyMessage =
@@ -368,13 +375,13 @@ export class AuthService {
     };
   }
 
-  private async beginEmailSignup(email: string, username: string, password: string) {
+  private async beginEmailSignup(email: string, username: string, password: string, appleSignupHash: string | null = null) {
     this.ensureVerificationCodeDelivery();
     const signupAttempt = this.generateVerificationToken();
     const passwordHash = await bcrypt.hash(password, 10);
     const now = new Date();
     const { code, data } = this.createEmailVerificationCode(email, now);
-    const pending = { username, passwordHash, attemptHash: this.hashVerificationToken(signupAttempt), ...data };
+    const pending = { username, passwordHash, attemptHash: this.hashVerificationToken(signupAttempt), appleSignupHash, ...data };
     const created = await this.prisma.pendingEmailSignup.createMany({
       data: { email, ...pending },
       skipDuplicates: true,
@@ -455,6 +462,112 @@ export class AuthService {
     return { user, ...tokens };
   }
 
+  appleStatus() {
+    return { enabled: this.apple.enabled() };
+  }
+
+  appleChallenge(linkUserId?: string) {
+    return this.apple.challenge(linkUserId);
+  }
+
+  private requireAppleEligible(user: AppleUser | null): asserts user is AppleUser {
+    if (!user || !user.isVerified || !user.isApproved || !this.isEduEmail(user.email)) {
+      throw new UnauthorizedException('Sign in with Apple requires an active Internably account with a verified .edu email.');
+    }
+  }
+
+  private async finishAppleLogin(user: AppleUser) {
+    this.requireAppleEligible(user);
+    const tokens = await this.signTokens(user);
+    await this.createRefreshSession(user.id, tokens.refreshToken);
+    return { status: 'signedIn' as const, ...tokens };
+  }
+
+  async appleLogin(dto: AppleAuthDto) {
+    const credential = await this.apple.authenticate(dto);
+    const { subject, refreshTokenCiphertext } = credential;
+    const now = new Date();
+    await this.prisma.appleIdentity.deleteMany({ where: { userId: null, signupExpiresAt: { lte: now } } });
+    const signupToken = this.generateVerificationToken();
+    const grant = { signupTokenHash: appleTokenHash(signupToken), signupExpiresAt: new Date(now.getTime() + APPLE_SIGNUP_TTL_MS), refreshTokenCiphertext };
+    const created = await this.prisma.appleIdentity.createMany({ data: { subject, ...grant }, skipDuplicates: true });
+    if (created.count) return { status: 'verifySchoolEmail' as const, signupToken };
+
+    const renewed = await this.prisma.appleIdentity.updateMany({ where: { subject, userId: null }, data: grant });
+    if (renewed.count) return { status: 'verifySchoolEmail' as const, signupToken };
+
+    const identity = await this.prisma.appleIdentity.findUnique({ where: { subject }, include: { user: { select: appleUserSelect } } });
+    const user = identity?.user ?? null;
+    this.requireAppleEligible(user);
+    const stored = await this.prisma.appleIdentity.updateMany({ where: { subject, userId: user.id }, data: { refreshTokenCiphertext } });
+    if (!stored.count) throw new UnauthorizedException('Apple sign-in expired. Please start again.');
+    return this.finishAppleLogin(user);
+  }
+
+  async appleLinkStatus(userId: string) {
+    const identity = await this.prisma.appleIdentity.findUnique({ where: { userId }, select: { userId: true } });
+    return { linked: Boolean(identity) };
+  }
+
+  async linkApple(userId: string, dto: AppleAuthDto) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: appleUserSelect });
+    this.requireAppleEligible(user);
+    const { subject, refreshTokenCiphertext } = await this.apple.authenticate(dto, userId);
+    try {
+      const created = await this.prisma.appleIdentity.createMany({ data: { subject, userId, refreshTokenCiphertext }, skipDuplicates: true });
+      if (created.count) return { linked: true };
+      const updated = await this.prisma.appleIdentity.updateMany({
+        where: { subject, OR: [{ userId: null }, { userId }] },
+        data: { userId, refreshTokenCiphertext, signupTokenHash: null, signupExpiresAt: null },
+      });
+      if (updated.count) return { linked: true };
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+    }
+    throw new ConflictException('This Apple Account or Internably account is already linked to a different account.');
+  }
+
+  private async requireAppleSignup(signupToken: string) {
+    this.apple.requireEnabled();
+    const signupTokenHash = appleTokenHash(signupToken);
+    const grant = await this.prisma.appleIdentity.findFirst({
+      where: { signupTokenHash, userId: null, signupExpiresAt: { gt: new Date() } }, select: { subject: true },
+    });
+    if (!grant) throw new UnauthorizedException('Apple sign-in expired. Please start again.');
+    return signupTokenHash;
+  }
+
+  async startAppleSignup(dto: AppleSignupDto) {
+    const email = this.normalizeEmail(dto.email);
+    if (!this.isEduEmail(email)) throw new BadRequestException(this.studentOnlyMessage);
+    requireAdultConfirmation(dto.ageConfirmed);
+    const hash = await this.requireAppleSignup(dto.signupToken);
+    if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) {
+      throw new ConflictException('This school email already has an Internably account. Sign in as usual, then link Apple in Settings.');
+    }
+    const existing = await this.prisma.pendingEmailSignup.findUnique({ where: { appleSignupHash: hash }, select: { email: true } });
+    if (existing && existing.email !== email) {
+      throw new ConflictException('To use a different school email, go back and choose Continue with Apple again.');
+    }
+    try {
+      return await this.beginEmailSignup(email, email.split('@')[0], this.generateVerificationToken(), hash);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('An email code was already requested. Check your inbox or try again in a minute.');
+      }
+      throw error;
+    }
+  }
+
+  async verifyAppleSignup(dto: VerifyAppleSignupDto) {
+    const email = this.normalizeEmail(dto.email);
+    if (!this.isEduEmail(email)) throw new BadRequestException(this.studentOnlyMessage);
+    requireAdultConfirmation(dto.ageConfirmed);
+    const hash = await this.requireAppleSignup(dto.signupToken);
+    const user = await this.completeEmailSignup(email, dto.code, dto.signupAttempt, hash);
+    return this.finishAppleLogin(user);
+  }
+
   async verifyEmail(token: string) {
     const tokenHash = this.hashVerificationToken(token);
     const user = await this.prisma.user.findUnique({
@@ -523,6 +636,7 @@ export class AuthService {
       const refreshed = await this.prisma.pendingEmailSignup.updateMany({
         where: {
           email: normalizedEmail,
+          appleSignupHash: null,
           attemptHash: this.hashVerificationToken(signupAttempt),
           requestedAt: { lte: new Date(now.getTime() - EMAIL_CODE_RESEND_MS) },
         },
@@ -571,15 +685,16 @@ export class AuthService {
     return expected.length === received.length && crypto.timingSafeEqual(expected, received);
   }
 
-  private async completeEmailSignup(email: string, code: string, signupAttempt: string) {
+  private async completeEmailSignup(email: string, code: string, signupAttempt: string, appleSignupHash: string | null = null) {
     const pending = await this.prisma.pendingEmailSignup.findUnique({ where: { email } });
     const attemptHash = this.hashVerificationToken(signupAttempt);
-    if (!pending || pending.attemptHash !== attemptHash || pending.expiresAt <= new Date() || pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+    if (!pending || (pending.appleSignupHash ?? null) !== appleSignupHash || pending.attemptHash !== attemptHash || pending.expiresAt <= new Date() || pending.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
       throw this.invalidEmailVerificationCode();
     }
 
     const activeChallenge = {
       email,
+      appleSignupHash,
       attemptHash,
       codeHash: pending.codeHash,
       requestedAt: pending.requestedAt,
@@ -595,7 +710,7 @@ export class AuthService {
     }
 
     const username = await this.createUniqueUsername(pending.username);
-    await this.prisma.$transaction(async (prisma) => {
+    return this.prisma.$transaction(async (prisma) => {
       const consumed = await prisma.pendingEmailSignup.deleteMany({
         where: { ...activeChallenge, expiresAt: { gt: new Date() } },
       });
@@ -603,7 +718,7 @@ export class AuthService {
       if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) {
         throw new BadRequestException('Email already exists. Please log in.');
       }
-      await prisma.user.create({
+      const user = await prisma.user.create({
         data: {
           email,
           username,
@@ -612,9 +727,17 @@ export class AuthService {
           isApproved: true,
           profile: this.initialProfile(email, username),
         },
+        select: appleUserSelect,
       });
+      if (appleSignupHash) {
+        const linked = await prisma.appleIdentity.updateMany({
+          where: { signupTokenHash: appleSignupHash, userId: null, signupExpiresAt: { gt: new Date() } },
+          data: { userId: user.id, signupTokenHash: null, signupExpiresAt: null },
+        });
+        if (!linked.count) throw new UnauthorizedException('Apple sign-in expired. Please start again.');
+      }
+      return user;
     });
-    return { message: 'Email verified and account created. You can now log in.' };
   }
 
   async verifyEmailCode(email: string, code: string, signupAttempt?: string, ageConfirmed?: boolean) {
@@ -623,7 +746,8 @@ export class AuthService {
     if (!this.isEduEmail(normalizedEmail)) throw invalidCode();
     if (signupAttempt) {
       requireAdultConfirmation(ageConfirmed);
-      return this.completeEmailSignup(normalizedEmail, code, signupAttempt);
+      await this.completeEmailSignup(normalizedEmail, code, signupAttempt);
+      return { message: 'Email verified and account created. You can now log in.' };
     }
 
     const user = await this.prisma.user.findUnique({

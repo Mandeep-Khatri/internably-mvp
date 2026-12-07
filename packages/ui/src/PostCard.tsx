@@ -1,5 +1,5 @@
 import React from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Avatar } from './Avatar';
 import { PostPhotoViewer } from './PostPhotoViewer';
 import { FEED_PHOTO_MAX_HEIGHT, fitPostPhoto, type PhotoSize } from './post-photo-layout';
@@ -27,6 +27,9 @@ export type PostCardProps = {
   onPressAuthor?: () => void;
   onPressPost?: () => void;
 };
+
+const OPTION_ROW_HEIGHT = 44;
+const OPTIONS_MENU_WIDTH = 160;
 
 function isLikelyImageUrl(uri?: string | null) {
   if (!uri) return false;
@@ -89,11 +92,55 @@ export const PostCard = React.memo(function PostCard({
   onPressAuthor,
   onPressPost,
 }: PostCardProps) {
-  const [optionsOpen, setOptionsOpen] = React.useState(false);
-  const hasOptions = Boolean(onEdit || onDelete || onReport);
+  const optionsButton = React.useRef<View>(null);
+  const actionAfterDismiss = React.useRef<(() => void) | null>(null);
+  const [menuAnchor, setMenuAnchor] = React.useState<{ right: number; top: number; bottom: number } | null>(null);
+  const { width, height } = useWindowDimensions();
+  const options = [
+    { label: 'Edit post', action: onEdit, destructive: false },
+    { label: 'Delete post', action: onDelete, destructive: true },
+    { label: 'Report', action: onReport, destructive: true },
+  ].filter(({ action }) => action);
+  const optionsOpen = menuAnchor !== null && options.length > 0;
   const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
   const hasCaption = Boolean(content.trim());
   const HeaderWrapper = onPressAuthor ? Pressable : View;
+
+  function openOptions() {
+    optionsButton.current?.measureInWindow((x, y, buttonWidth, buttonHeight) => {
+      setMenuAnchor({ right: x + buttonWidth, top: y, bottom: y + buttonHeight });
+    });
+  }
+
+  function dismissOptions() {
+    setMenuAnchor(null);
+  }
+
+  function selectOption(action: () => void) {
+    if (Platform.OS === 'ios') {
+      // Edit, delete, and report may each present their own modal or alert.
+      actionAfterDismiss.current = action;
+      dismissOptions();
+    } else {
+      dismissOptions();
+      action();
+    }
+  }
+
+  function runDismissedAction() {
+    const action = actionAfterDismiss.current;
+    actionAfterDismiss.current = null;
+    action?.();
+  }
+
+  const menuWidth = Math.min(OPTIONS_MENU_WIDTH, width - 2 * spacing.sm);
+  const menuHeight = options.length * OPTION_ROW_HEIGHT + 2 * StyleSheet.hairlineWidth;
+  const belowAnchor = (menuAnchor?.bottom ?? 0) + spacing.xs;
+  const preferredTop = belowAnchor + menuHeight <= height - spacing.sm
+    ? belowAnchor
+    : (menuAnchor?.top ?? 0) - menuHeight - spacing.xs;
+  const menuTop = Math.max(spacing.sm, preferredTop);
+  const menuLeft = Math.max(spacing.sm, Math.min((menuAnchor?.right ?? 0) - menuWidth, width - menuWidth - spacing.sm));
 
   return (
     <View style={variant === 'feed' ? styles.feedPost : styles.card}>
@@ -106,12 +153,13 @@ export const PostCard = React.memo(function PostCard({
           </View>
         </HeaderWrapper>
         {!!timestamp && <Text style={styles.timeText}>{timestamp}</Text>}
-        {hasOptions && (
+        {options.length > 0 && (
           <Pressable
+            ref={optionsButton}
             accessibilityRole="button"
             accessibilityLabel={`Post options for ${authorName}`}
             accessibilityState={{ expanded: optionsOpen }}
-            onPress={() => setOptionsOpen((open) => !open)}
+            onPress={openOptions}
             style={styles.optionsButton}
           >
             <Text style={styles.optionsIcon}>⋯</Text>
@@ -119,26 +167,24 @@ export const PostCard = React.memo(function PostCard({
         )}
       </View>
 
-      {optionsOpen && hasOptions && (
-        <View style={styles.optionsMenu}>
-          {[
-            { label: 'Edit post', action: onEdit, destructive: false },
-            { label: 'Delete post', action: onDelete, destructive: true },
-            { label: 'Report', action: onReport, destructive: true },
-          ].map(({ label, action, destructive }) => action && (
+      {options.length > 0 && (
+        <Modal transparent visible={optionsOpen} onRequestClose={dismissOptions} onDismiss={runDismissedAction}>
+          <View style={StyleSheet.absoluteFill} accessibilityViewIsModal>
             <Pressable
-              key={label}
               accessibilityRole="button"
-              style={styles.option}
-              onPress={() => {
-                setOptionsOpen(false);
-                action();
-              }}
-            >
-              <Text style={destructive ? styles.reportText : styles.actionText}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
+              accessibilityLabel="Close post options"
+              style={StyleSheet.absoluteFill}
+              onPress={dismissOptions}
+            />
+            <View style={[styles.optionsMenu, { top: menuTop, left: menuLeft, width: menuWidth }]}>
+              {options.map(({ label, action, destructive }) => action && (
+                <Pressable key={label} accessibilityRole="button" style={styles.option} onPress={() => selectOption(action)}>
+                  <Text style={destructive ? styles.reportText : styles.actionText}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        </Modal>
       )}
 
       {hasCaption && (onPressPost ? (
@@ -231,16 +277,15 @@ const styles = StyleSheet.create({
     fontSize: 24,
   },
   optionsMenu: {
-    alignSelf: 'flex-end',
-    minWidth: 148,
-    backgroundColor: colors.surface,
+    position: 'absolute',
+    backgroundColor: colors.card,
     borderColor: colors.border,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.md,
-    marginBottom: spacing.sm,
+    ...shadows.card,
   },
   option: {
-    minHeight: 44,
+    minHeight: OPTION_ROW_HEIGHT,
     justifyContent: 'center',
     paddingHorizontal: spacing.md,
   },

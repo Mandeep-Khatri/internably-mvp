@@ -9,6 +9,7 @@ import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import { clearChatCaches, isChatClearNotice } from './chat-history';
+import { readNoticeThread } from './chat-read-receipts';
 
 type MessageNotice = {
   conversationId: string;
@@ -77,11 +78,19 @@ export default function LiveMessages({ children }: PropsWithChildren) {
       void qc.invalidateQueries({ queryKey: ['notifications'] });
       void qc.invalidateQueries({ queryKey: conversationId ? ['messages', conversationId] : ['messages'] });
     };
-    const sync = () => { if (active) refresh(); };
+    const sync = () => {
+      if (!active) return;
+      refresh();
+      void qc.invalidateQueries({ queryKey: ['conversation'] });
+    };
 
     socket.on('connect', sync);
-    socket.on('conversation:read', () => {
-      if (active) void qc.invalidateQueries({ queryKey: ['conversations'] });
+    socket.on('conversation:read', (event: unknown) => {
+      if (!active) return;
+      const threadId = readNoticeThread(event);
+      if (!threadId) return;
+      void qc.invalidateQueries({ queryKey: ['conversations'] });
+      void qc.invalidateQueries({ queryKey: ['conversation', threadId] });
     });
     socket.on('conversation:cleared', (event: unknown) => {
       if (!active || !isChatClearNotice(event)) return;
@@ -101,7 +110,7 @@ export default function LiveMessages({ children }: PropsWithChildren) {
       active = state === 'active';
       setForeground(active);
       if (active && !wasActive) {
-        refresh();
+        sync();
         socket.connect();
       } else if (!active && wasActive) {
         socket.disconnect();
@@ -113,7 +122,7 @@ export default function LiveMessages({ children }: PropsWithChildren) {
     // Catch up if a proxy blocks websockets or after a session expires while idle.
     const fallback = setInterval(() => {
       if (active && !socket.connected) {
-        refresh();
+        sync();
         if (!socket.active) socket.connect();
       }
     }, REFRESH_WHEN_DISCONNECTED_MS);

@@ -6,6 +6,7 @@ export type ConversationSummary = {
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
   chatActionsEnabled?: boolean;
+  peerLastReadAt?: string | null;
   members?: Array<{
     user?: {
       id: string;

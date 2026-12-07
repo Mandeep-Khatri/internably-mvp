@@ -13,6 +13,7 @@ import { useLiveMessages } from './LiveMessages';
 import { useChatTyping } from './useChatTyping';
 import ChatPhotoBubble from './ChatPhotoBubble';
 import { clearChatCaches } from './chat-history';
+import { newestVisibleIncoming, outgoingReceipt, senderId } from './chat-read-receipts';
 
 type ChatUser = {
   id?: string;
@@ -49,10 +50,6 @@ function displayName(user?: ChatUser | null) {
   return [first, last].filter(Boolean).join(' ') || user?.username?.trim();
 }
 
-function senderId(message?: ChatMessage) {
-  return message?.senderId ?? message?.sender?.id;
-}
-
 function readDate(value?: string) {
   if (!value) return undefined;
   const date = new Date(value);
@@ -74,10 +71,23 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [headerHeight, setHeaderHeight] = useState(56);
   const [reportTarget, setReportTarget] = useState<{ type: 'user'; id: string; label?: string } | null>(null);
   const [visiblePhotos, setVisiblePhotos] = useState<Set<string>>(() => new Set());
-  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 2 }).current;
-  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
-    setVisiblePhotos(new Set(viewableItems.filter(({ item }) => item.type === 'PHOTO').map(({ item }) => item.id)));
-  }).current;
+  const [visibleMessageIds, setVisibleMessageIds] = useState<Set<string>>(() => new Set());
+  const lastMarkedReadAt = useRef(Number.NEGATIVE_INFINITY);
+  const viewabilityPairs = useRef([
+    {
+      viewabilityConfig: { itemVisiblePercentThreshold: 2 },
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
+        setVisiblePhotos(new Set(viewableItems.filter(({ item }) => item.type === 'PHOTO').map(({ item }) => item.id)));
+      },
+    },
+    {
+      // Fully visible bubbles or tall messages covering half the screen count as seen.
+      viewabilityConfig: { viewAreaCoveragePercentThreshold: 50, minimumViewTime: 250 },
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
+        setVisibleMessageIds(new Set(viewableItems.map(({ item }) => item.id)));
+      },
+    },
+  ]).current;
   const focused = useIsFocused();
   const { foreground } = useLiveMessages();
   const visible = focused && foreground;
@@ -93,6 +103,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     queryFn: ({ signal }) => ResourcesApi.conversation(conversationId, signal),
     enabled: Boolean(conversationId && meId),
     retry: false,
+    refetchOnMount: 'always',
   });
   const query = useQuery<ChatMessage[]>({
     queryKey,
@@ -101,9 +112,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     refetchOnMount: 'always',
   });
   const { mutate: markRead } = useMutation({
-    mutationFn: ({ threadId, messageId }: { threadId: string; messageId: string }) =>
+    mutationFn: ({ threadId, messageId }: { threadId: string; messageId: string; sentAt: number }) =>
       ResourcesApi.markConversationRead(threadId, messageId),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['conversations'] }); },
+    onSuccess: (_, { sentAt }) => {
+      lastMarkedReadAt.current = Math.max(sentAt, lastMarkedReadAt.current);
+      void qc.invalidateQueries({ queryKey: ['conversations'] });
+    },
     retry: 1,
   });
 
@@ -144,10 +158,18 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
   // The API is oldest-first. Offset zero of the inverted list is the latest message at the bottom.
   const newestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
-  const latestIncoming = meId ? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.id : undefined;
+  const viewedIncoming = newestVisibleIncoming(newestFirst, meId, visibleMessageIds);
+  const viewedId = viewedIncoming?.id;
+  const viewedAt = viewedIncoming?.createdAt;
+  const canMarkRead = visible && !optionsOpen && !reportTarget && !pickingPhoto && !deleteMutation.isPending;
   useEffect(() => {
-    if (visible && conversationId && latestIncoming) markRead({ threadId: conversationId, messageId: latestIncoming });
-  }, [conversationId, latestIncoming, markRead, visible]);
+    const sentAt = viewedAt ? Date.parse(viewedAt) : NaN;
+    if (canMarkRead && conversationId && viewedId && sentAt > lastMarkedReadAt.current) {
+      markRead({ threadId: conversationId, messageId: viewedId, sentAt });
+    }
+  }, [canMarkRead, conversationId, markRead, viewedAt, viewedId]);
+  const latestOutgoing = meId ? newestFirst.find((message) => senderId(message) === meId) : undefined;
+  const latestReceipt = outgoingReceipt(latestOutgoing?.createdAt, conversation.data?.peerLastReadAt);
   const summary = conversation.data ?? conversations.data?.find((item) => item.id === conversationId);
   const peer = meId
     ? summary?.members
@@ -228,8 +250,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           data={newestFirst}
           inverted
           maintainVisibleContentPosition={ANCHOR}
-          viewabilityConfig={viewabilityConfig}
-          onViewableItemsChanged={onViewableItemsChanged}
+          viewabilityConfigCallbackPairs={viewabilityPairs}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
@@ -243,6 +264,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             const firstInGroup = !older || showDay || senderId(item) !== senderId(older);
             const name = displayName(item.sender) || peerName || 'Member';
             const sharedPost = item.sharedPost;
+            const receipt = item.id === latestOutgoing?.id ? latestReceipt : undefined;
             return (
               <View>
                 {!!showDay && (
@@ -288,7 +310,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </>
                       ) : <Text selectable style={styles.body}>{item.content}</Text>}
                     </View>
-                    {!!date && <Text style={styles.time}>{date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</Text>}
+                    {!!date && (
+                      <Text style={styles.time} accessibilityLiveRegion={receipt ? 'polite' : undefined}>
+                        {date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                        {!!receipt && <Text style={receipt === 'Read' ? styles.readReceipt : undefined}>{` · ${receipt}`}</Text>}
+                      </Text>
+                    )}
                   </View>
                 </View>
               </View>
@@ -448,6 +475,7 @@ const styles = StyleSheet.create({
   body: { color: '#1F2420', fontSize: 15, lineHeight: 21 },
   photoCaption: { marginTop: spacing.xs },
   time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 3, marginHorizontal: 3 },
+  readReceipt: { color: colors.primary, fontWeight: '600' },
   sharedPost: { padding: spacing.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
   sharedPostImage: { width: '100%', height: 106, borderRadius: 6, marginBottom: spacing.xs, backgroundColor: colors.background },
   sharedPostLabel: { color: colors.primary, fontSize: 12, lineHeight: 17, fontWeight: '600' },

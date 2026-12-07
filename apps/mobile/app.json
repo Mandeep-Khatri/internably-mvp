@@ -11,6 +11,7 @@
       "icon": "./assets/icon-ios.png",
       "supportsTablet": true,
       "bundleIdentifier": "com.mandeepkhatri.internably",
+      "usesAppleSignIn": true,
       "buildNumber": "1",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Internably uses your photo library when you choose a profile or post image.",
@@ -28,6 +29,7 @@
     "plugins": [
       "expo-router",
       "expo-dev-client",
+      "expo-apple-authentication",
       [
         "react-native-nitro-google-signin",
         {

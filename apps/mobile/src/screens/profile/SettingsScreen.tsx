@@ -5,8 +5,10 @@ import React from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { colors, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
+import { appleLinkStatus, linkAppleAccount } from '@/api/apple-auth';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
+import { appleCancelled, appleErrorMessage, getAppleCredential, useAppleAvailability } from '../auth/apple-native';
 
 type MeResponse = {
   role?: 'USER' | 'ADMIN' | 'MODERATOR';
@@ -60,6 +62,14 @@ export default function SettingsScreen() {
   const clearAuth = useAuthStore((state) => state.clear);
   const refreshToken = useAuthStore((state) => state.refreshToken);
   const queryClient = useQueryClient();
+  const appleAvailable = useAppleAvailability();
+  const accessToken = useAuthStore((state) => state.accessToken);
+  const appleLink = useQuery({ queryKey: ['apple-link-status'], queryFn: appleLinkStatus, enabled: appleAvailable && !!accessToken });
+  const appleLinkMutation = useMutation({
+    mutationFn: async () => linkAppleAccount(await getAppleCredential(true)),
+    onSuccess: (data) => queryClient.setQueryData(['apple-link-status'], data),
+    onError: (error) => { if (!appleCancelled(error)) Alert.alert('Unable to link Apple Account', appleErrorMessage(error)); },
+  });
 
   const meQuery = useQuery<MeResponse>({
     queryKey: ['me'],
@@ -93,10 +103,13 @@ export default function SettingsScreen() {
 
   const deleteAccountMutation = useMutation({
     mutationFn: ResourcesApi.deleteMe,
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       queryClient.clear();
       await clearAuth();
       router.replace('/(auth)/sign-in');
+      if (result.appleRevocationPending) {
+        Alert.alert('Internably account deleted', 'To also remove Apple’s connection, open your Apple Account settings, choose Sign in with Apple, and remove Internably.');
+      }
     },
     onError: () => {
       Alert.alert(
@@ -165,6 +178,18 @@ export default function SettingsScreen() {
           subtitle="Update your profile, school, skills, and photos."
           onPress={() => router.push('/profile/edit')}
         />
+        {appleAvailable && appleLink.data && (
+          <>
+            <View style={styles.divider} />
+            <SettingsRow
+              icon="link"
+              title={appleLinkMutation.isPending ? 'Linking Apple Account…' : appleLink.data.linked ? 'Apple Account linked' : 'Link Apple Account'}
+              subtitle={appleLink.data.linked ? 'You can now sign in with Apple.' : 'Add Apple sign-in without changing your school email.'}
+              disabled={appleLink.data.linked || appleLinkMutation.isPending || logoutMutation.isPending || deleteAccountMutation.isPending}
+              onPress={() => appleLinkMutation.mutate()}
+            />
+          </>
+        )}
       </View>
 
       <Text style={styles.sectionTitle}>Privacy & Safety</Text>

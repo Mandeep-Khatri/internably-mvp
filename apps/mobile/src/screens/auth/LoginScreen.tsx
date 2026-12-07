@@ -12,6 +12,7 @@ import { googleLogin, login } from '@/api/auth';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
+import AppleAccessButton from './AppleAccessButton';
 
 type GoogleSignInModule = typeof import('react-native-nitro-google-signin');
 let GoogleNative: GoogleSignInModule | null = null;
@@ -249,6 +250,7 @@ export default function LoginScreen() {
         </Text>
       </Pressable>
       {!!googleError && <Text style={styles.error}>{googleError}</Text>}
+      <AppleAccessButton disabled={mutation.isPending || googleMutation.isPending} />
 
       <View style={styles.orRow}>
         <View style={styles.orLine} />

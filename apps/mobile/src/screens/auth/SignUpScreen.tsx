@@ -5,6 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { register } from '@/api/auth';
+import AppleAccessButton from './AppleAccessButton';
 import { useSignupVerificationStore } from '@/store/signup-verification-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
@@ -153,6 +154,7 @@ export default function SignUpScreen() {
         disabled={mutation.isPending || !!signupAttempt}
         style={styles.mainButton}
       />
+      <AppleAccessButton disabled={mutation.isPending || !!signupAttempt} />
 
       <Pressable onPress={() => router.dismissTo('/(auth)/sign-in')} accessibilityRole="link" hitSlop={8}>
         <Text style={styles.loginPrompt}>

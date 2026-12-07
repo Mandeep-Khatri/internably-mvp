@@ -7,6 +7,8 @@ import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
+import CreatePostModal, { type PostComposerAuthor } from '../feed/CreatePostModal';
+import { usePostActions } from '../feed/usePostActions';
 
 type Group = {
   name?: string;
@@ -17,6 +19,7 @@ type Group = {
 type GroupPost = {
   id: string;
   content: string;
+  imageUrl?: string | null;
   createdAt?: string;
   likedByMe?: boolean;
   author?: {
@@ -43,10 +46,11 @@ export default function GroupDetailScreen() {
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(null);
   const queryClient = useQueryClient();
 
-  const meQuery = useQuery<{ id: string }>({
+  const meQuery = useQuery<PostComposerAuthor & { id: string }>({
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const posts = usePostActions(meQuery.data?.id);
 
   const detailQuery = useQuery<Group>({
     queryKey: ['group', groupId],
@@ -103,6 +107,7 @@ export default function GroupDetailScreen() {
             timestamp={item.createdAt ? new Date(item.createdAt).toLocaleDateString() : undefined}
             avatarUrl={item.author?.profile?.avatarUrl ?? null}
             content={item.content}
+            imageUrl={item.imageUrl}
             likes={item._count?.likes ?? 0}
             comments={item._count?.comments ?? 0}
             liked={Boolean(item.likedByMe)}
@@ -110,21 +115,19 @@ export default function GroupDetailScreen() {
             onLike={() => likeMutation.mutate(item)}
             onComment={() => router.push(`/posts/${item.id}`)}
             onShare={() => Share.share({ message: `${postName(item)} on Internably:\n\n${item.content}` })}
-            onReport={
-              meQuery.data?.id && item.author?.id && item.author.id !== meQuery.data.id
-                ? () =>
-                    setReportTarget({
-                      type: 'post',
-                      id: item.id,
-                      label: `${postName(item)}'s post`,
-                    })
-                : undefined
-            }
+            {...posts.actionsFor(item, () => setReportTarget({
+              type: 'post',
+              id: item.id,
+              label: `${postName(item)}'s post`,
+            }))}
             onPressAuthor={item.author?.id ? () => router.push(`/profile/${item.author?.id}`) : undefined}
             onPressPost={() => router.push(`/posts/${item.id}`)}
           />
         )}
       />
+      {posts.editingPost && (
+        <CreatePostModal key={posts.editingPost.id} visible author={meQuery.data} editPost={posts.editingPost} onClose={posts.closeEditor} />
+      )}
       <ReportModal
         visible={Boolean(reportTarget)}
         target={reportTarget}

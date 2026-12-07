@@ -9,6 +9,8 @@ import ScreenContainer from '../shared/ScreenContainer';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal from '../shared/ReportModal';
 import CommentsSheet, { type CommentAuthor } from './CommentsSheet';
+import CreatePostModal from './CreatePostModal';
+import { usePostActions } from './usePostActions';
 
 type PostDetail = {
   id: string;
@@ -43,7 +45,7 @@ export default function PostDetailScreen() {
   const [reportVisible, setReportVisible] = useState(false);
   const queryClient = useQueryClient();
 
-  const postQuery = useQuery<PostDetail>({
+  const postQuery = useQuery<PostDetail | null>({
     queryKey: ['post', postId],
     queryFn: () => ResourcesApi.postById(postId),
     enabled: Boolean(postId),
@@ -54,6 +56,7 @@ export default function PostDetailScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const posts = usePostActions(meQuery.data?.id);
 
   const likeMutation = useMutation({
     mutationFn: async () => {
@@ -62,8 +65,8 @@ export default function PostDetailScreen() {
     },
     onMutate: async () => {
       await queryClient.cancelQueries({ queryKey: ['post', postId] });
-      const previous = queryClient.getQueryData<PostDetail>(['post', postId]);
-      queryClient.setQueryData<PostDetail>(['post', postId], (current) => current ? {
+      const previous = queryClient.getQueryData<PostDetail | null>(['post', postId]);
+      queryClient.setQueryData<PostDetail | null>(['post', postId], (current) => current ? {
         ...current,
         likedByMe: !current.likedByMe,
         _count: {
@@ -88,7 +91,9 @@ export default function PostDetailScreen() {
     <ScreenContainer noPadding>
       <Text accessibilityRole="header" style={styles.title}>Post</Text>
       {!post ? (
-        <Text style={styles.loading}>{postQuery.isLoading ? 'Loading post…' : 'Unable to load post.'}</Text>
+        <Text style={styles.loading}>
+          {postQuery.isLoading ? 'Loading post…' : postQuery.isError ? 'Unable to load post.' : 'This post is no longer available.'}
+        </Text>
       ) : (
         <PostCard
           variant="feed"
@@ -105,14 +110,13 @@ export default function PostDetailScreen() {
           onLike={() => likeMutation.mutate()}
           onComment={() => setCommentsVisible(true)}
           onShare={() => setShareVisible(true)}
-          onReport={
-            meQuery.data?.id && post.author?.id && post.author.id !== meQuery.data.id
-              ? () => setReportVisible(true)
-              : undefined
-          }
+          {...posts.actionsFor(post, () => setReportVisible(true))}
         />
       )}
 
+      {posts.editingPost && (
+        <CreatePostModal key={posts.editingPost.id} visible author={meQuery.data} editPost={posts.editingPost} onClose={posts.closeEditor} />
+      )}
       {commentsVisible && post && (
         <CommentsSheet key={post.id} postId={post.id} author={meQuery.data} onClose={() => setCommentsVisible(false)} />
       )}

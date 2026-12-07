@@ -19,6 +19,8 @@ export type PostCardProps = {
   onComment?: () => void;
   onShare?: () => void;
   onReport?: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
   onPressAuthor?: () => void;
   onPressPost?: () => void;
 };
@@ -45,27 +47,69 @@ export const PostCard = React.memo(function PostCard({
   onComment,
   onShare,
   onReport,
+  onEdit,
+  onDelete,
   onPressAuthor,
   onPressPost,
 }: PostCardProps) {
+  const [optionsOpen, setOptionsOpen] = React.useState(false);
+  const hasOptions = Boolean(onEdit || onDelete || onReport);
   const showImage = isLikelyImageUrl(imageUrl);
   const HeaderWrapper = onPressAuthor ? Pressable : View;
-  const CardWrapper = onPressPost ? Pressable : View;
+  const ContentWrapper = onPressPost ? Pressable : View;
 
   return (
-    <CardWrapper style={variant === 'feed' ? styles.feedPost : styles.card} onPress={onPressPost}>
-      <HeaderWrapper style={styles.headerRow} onPress={onPressAuthor}>
-        <Avatar name={authorName} uri={avatarUrl} size={46} />
-        <View style={styles.nameCol}>
-          <Text style={styles.nameText}>{authorName}</Text>
-          {!!subtitle && <Text style={styles.subText}>{subtitle}</Text>}
-        </View>
+    <View style={variant === 'feed' ? styles.feedPost : styles.card}>
+      <View style={styles.headerRow}>
+        <HeaderWrapper style={styles.authorRow} onPress={onPressAuthor}>
+          <Avatar name={authorName} uri={avatarUrl} size={46} />
+          <View style={styles.nameCol}>
+            <Text style={styles.nameText}>{authorName}</Text>
+            {!!subtitle && <Text style={styles.subText}>{subtitle}</Text>}
+          </View>
+        </HeaderWrapper>
         {!!timestamp && <Text style={styles.timeText}>{timestamp}</Text>}
-      </HeaderWrapper>
+        {hasOptions && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Post options for ${authorName}`}
+            accessibilityState={{ expanded: optionsOpen }}
+            onPress={() => setOptionsOpen((open) => !open)}
+            style={styles.optionsButton}
+          >
+            <Text style={styles.optionsIcon}>⋯</Text>
+          </Pressable>
+        )}
+      </View>
 
-      {!!content && <Text style={styles.contentText}>{content}</Text>}
+      {optionsOpen && hasOptions && (
+        <View style={styles.optionsMenu}>
+          {[
+            { label: 'Edit post', action: onEdit, destructive: false },
+            { label: 'Delete post', action: onDelete, destructive: true },
+            { label: 'Report', action: onReport, destructive: true },
+          ].map(({ label, action, destructive }) => action && (
+            <Pressable
+              key={label}
+              accessibilityRole="button"
+              style={styles.option}
+              onPress={() => {
+                setOptionsOpen(false);
+                action();
+              }}
+            >
+              <Text style={destructive ? styles.reportText : styles.actionText}>{label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
 
-      {showImage && <Image source={{ uri: imageUrl as string }} style={styles.postImage} resizeMode="cover" />}
+      {(!!content || showImage) && (
+        <ContentWrapper onPress={onPressPost} accessibilityRole={onPressPost ? 'button' : undefined}>
+          {!!content && <Text style={styles.contentText}>{content}</Text>}
+          {showImage && <Image source={{ uri: imageUrl as string }} style={styles.postImage} resizeMode="cover" />}
+        </ContentWrapper>
+      )}
 
       <View style={styles.metricsRow}>
         <Text style={styles.metricText}>{likes.toLocaleString()} likes</Text>
@@ -86,13 +130,8 @@ export const PostCard = React.memo(function PostCard({
         <Pressable disabled={!onShare} onPress={onShare} style={styles.actionBtn}>
           <Text style={styles.actionText}>Share</Text>
         </Pressable>
-        {!!onReport && (
-          <Pressable onPress={onReport} style={styles.actionBtn}>
-            <Text style={styles.reportText}>Report</Text>
-          </Pressable>
-        )}
       </View>
-    </CardWrapper>
+    </View>
   );
 });
 
@@ -116,6 +155,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: spacing.sm,
   },
+  authorRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   nameCol: {
     flex: 1,
     marginLeft: spacing.sm,
@@ -133,6 +177,30 @@ const styles = StyleSheet.create({
   timeText: {
     color: colors.muted,
     ...typography.caption,
+  },
+  optionsButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionsIcon: {
+    color: colors.text,
+    fontSize: 24,
+  },
+  optionsMenu: {
+    alignSelf: 'flex-end',
+    minWidth: 148,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    marginBottom: spacing.sm,
+  },
+  option: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
   },
   contentText: {
     color: colors.text,

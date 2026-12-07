@@ -8,15 +8,20 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { PostPhotoError, uploadPostImage } from '@/api/post-images';
 import { ResourcesApi } from '@/api/resources';
+import { type EditablePost, syncPostViews } from './post-cache';
+
+export type PostComposerAuthor = { username?: string | null; profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null };
 
 type Props = {
   visible: boolean;
   onClose: () => void;
-  author?: { username?: string | null; profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null };
+  author?: PostComposerAuthor;
+  editPost?: EditablePost;
 };
 
-export default function CreatePostModal({ visible, onClose, author }: Props) {
-  const [draft, setDraft] = useState('');
+export default function CreatePostModal({ visible, onClose, author, editPost }: Props) {
+  const [draft, setDraft] = useState(editPost?.content ?? '');
+  const [existingImageUrl, setExistingImageUrl] = useState(editPost?.imageUrl ?? null);
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [uploadedUrl, setUploadedUrl] = useState<string>();
   const [picking, setPicking] = useState(false);
@@ -26,6 +31,9 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
   const profile = author?.profile;
   const authorName = [profile?.firstName?.trim(), profile?.lastName?.trim()].filter(Boolean).join(' ')
     || author?.username || 'Your profile';
+  const previewUri = photo?.uri ?? existingImageUrl;
+  const content = draft.trim();
+  const hasChanges = !editPost || content !== editPost.content || Boolean(photo) || existingImageUrl !== (editPost.imageUrl ?? null);
 
   const publish = useMutation({
     mutationFn: async () => {
@@ -43,16 +51,28 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
         }
       }
       try {
-        await ResourcesApi.createPost({ content: draft.trim(), ...(imageUrl ? { imageUrl } : {}) });
+        if (editPost) {
+          return await ResourcesApi.updatePost(editPost.id, {
+            content,
+            ...(imageUrl ? { imageUrl } : existingImageUrl !== (editPost.imageUrl ?? null) ? { imageUrl: existingImageUrl } : {}),
+          });
+        }
+        await ResourcesApi.createPost({ content, ...(imageUrl ? { imageUrl } : {}) });
       } catch (error) {
         const status = isAxiosError(error) ? error.response?.status : undefined;
-        setMessage(status === 401
-          ? 'Your session expired. Sign back in to publish.'
-          : 'Couldn’t publish your post' + (status ? ` (HTTP ${status})` : '') + '. Your draft is still here.');
+        if (status === 401) setMessage('Your session expired. Sign back in and try again.');
+        else if (editPost && status === 404) setMessage('This post is no longer available.');
+        else if (editPost && status === 403) setMessage('You can only edit your own posts.');
+        else setMessage(`Couldn’t ${editPost ? 'save your changes' : 'publish your post'}. Your draft is still here.`);
         throw error;
       }
     },
-    onSuccess: () => {
+    onSuccess: async (updatedPost) => {
+      if (updatedPost) {
+        await syncPostViews(queryClient, updatedPost.id, updatedPost);
+        onClose();
+        return;
+      }
       setDraft('');
       setPhoto(null);
       setUploadedUrl(undefined);
@@ -62,7 +82,7 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
     },
   });
   const busy = picking || publish.isPending;
-  const canPost = !busy && Boolean(draft.trim() || photo);
+  const canPost = !busy && hasChanges && Boolean(content || previewUri);
 
   function close() {
     if (busy) return;
@@ -101,7 +121,7 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
               <Pressable style={styles.close} accessibilityLabel="Close post composer" accessibilityRole="button" onPress={close} disabled={busy}>
                 <Feather name="x" size={22} color={colors.text} />
               </Pressable>
-              <Text accessibilityRole="header" style={styles.title}>New post</Text>
+              <Text accessibilityRole="header" style={styles.title}>{editPost ? 'Edit post' : 'New post'}</Text>
             </View>
 
             <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
@@ -109,7 +129,7 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
                 <Avatar name={authorName} uri={profile?.avatarUrl} size={40} />
                 <View style={styles.authorCopy}>
                   <Text style={styles.authorName} numberOfLines={1}>{authorName}</Text>
-                  <Text style={styles.hint}>Posting to your feed</Text>
+                  {!editPost && <Text style={styles.hint}>Posting to your feed</Text>}
                 </View>
               </View>
               <TextInput
@@ -122,16 +142,16 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
                 placeholderTextColor={colors.muted}
                 style={styles.input}
               />
-              {photo && (
+              {!!previewUri && (
                 <View style={styles.preview}>
-                  <Image accessibilityLabel="Selected photo preview" accessible source={{ uri: photo.uri }} style={styles.photo} resizeMode="contain" />
+                  <Image accessibilityLabel="Post photo preview" accessible source={{ uri: previewUri }} style={styles.photo} resizeMode="contain" />
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel="Remove photo"
                     disabled={busy}
                     style={styles.remove}
                     hitSlop={6}
-                    onPress={() => { setPhoto(null); setUploadedUrl(undefined); setMessage(undefined); }}
+                    onPress={() => { setPhoto(null); setExistingImageUrl(null); setUploadedUrl(undefined); setMessage(undefined); }}
                   >
                     <Feather name="x" size={18} color={colors.surface} />
                   </Pressable>
@@ -144,7 +164,7 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
               <View style={styles.toolbar}>
                 <Pressable accessibilityRole="button" disabled={busy} onPress={() => { void choosePhoto(); }} style={[styles.addPhoto, busy && styles.busyPhoto]}>
                   <Feather name="image" size={19} color={colors.primary} />
-                  <Text style={styles.addPhotoLabel}>{photo ? 'Change photo' : 'Add photo'}</Text>
+                  <Text style={styles.addPhotoLabel}>{previewUri ? 'Change photo' : 'Add photo'}</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
@@ -158,7 +178,9 @@ export default function CreatePostModal({ visible, onClose, author }: Props) {
                   }}
                   style={[styles.postButton, !canPost && styles.disabledButton]}
                 >
-                  <Text style={[styles.postButtonText, !canPost && styles.disabledButtonText]}>{uploading ? 'Uploading…' : publish.isPending ? 'Posting…' : 'Post'}</Text>
+                  <Text style={[styles.postButtonText, !canPost && styles.disabledButtonText]}>
+                    {uploading ? 'Uploading…' : editPost ? (publish.isPending ? 'Saving…' : 'Save') : (publish.isPending ? 'Posting…' : 'Post')}
+                  </Text>
                 </Pressable>
               </View>
             </View>

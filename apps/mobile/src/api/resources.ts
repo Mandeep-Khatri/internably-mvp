@@ -48,6 +48,9 @@ export const ResourcesApi = {
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,
   createPost: async (payload: { content: string; imageUrl?: string; groupId?: string }) =>
     (await api.post('/posts', payload)).data,
+  updatePost: async (id: string, payload: { content: string; imageUrl?: string | null }) =>
+    (await api.patch<{ id: string; content: string; imageUrl?: string | null }>(`/posts/${id}`, payload)).data,
+  deletePost: async (id: string) => { await api.delete(`/posts/${id}`); },
   postById: async (id: string) => (await api.get(`/posts/${id}`)).data,
   reportPost: async (id: string, payload: { reason: string; details?: string }) =>
     (await api.post(`/reports/posts/${id}`, payload)).data,

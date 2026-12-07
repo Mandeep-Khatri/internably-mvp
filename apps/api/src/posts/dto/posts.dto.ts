@@ -8,7 +8,7 @@ export class CreatePostDto {
 
 export class UpdatePostDto {
   @IsOptional() @IsString() content?: string;
-  @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsString() imageUrl?: string | null;
 }
 
 export class CreateCommentDto {

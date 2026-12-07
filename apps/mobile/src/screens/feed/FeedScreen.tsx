@@ -20,6 +20,7 @@ import SharePostModal from '../shared/SharePostModal';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
 import CommentsSheet from './CommentsSheet';
 import CreatePostModal from './CreatePostModal';
+import { usePostActions } from './usePostActions';
 
 type FeedPost = {
   id: string;
@@ -143,6 +144,7 @@ export default function FeedScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const posts = usePostActions(meQuery.data?.id);
   const connectionsQuery = useQuery<Connection[]>({
     queryKey: ['connections'],
     queryFn: ResourcesApi.connections,
@@ -361,16 +363,11 @@ export default function FeedScreen() {
               onLike={() => toggleLikeMutation.mutate(item)}
               onComment={() => setCommentsPostId(item.id)}
               onShare={() => setPostToShare(item)}
-              onReport={
-                meQuery.data?.id && item.author?.id && item.author.id !== meQuery.data.id
-                  ? () =>
-                      setReportTarget({
-                        type: 'post',
-                        id: item.id,
-                        label: `${postAuthorName(item)}'s post`,
-                      })
-                  : undefined
-              }
+              {...posts.actionsFor(item, () => setReportTarget({
+                type: 'post',
+                id: item.id,
+                label: `${postAuthorName(item)}'s post`,
+              }))}
               onPressAuthor={item.author?.id ? () => router.push(`/profile/${item.author?.id}`) : undefined}
               onPressPost={() => router.push(`/posts/${item.id}`)}
             />
@@ -391,6 +388,9 @@ export default function FeedScreen() {
       )}
 
       <CreatePostModal visible={composerVisible} author={meQuery.data} onClose={() => setComposerVisible(false)} />
+      {posts.editingPost && (
+        <CreatePostModal key={posts.editingPost.id} visible author={meQuery.data} editPost={posts.editingPost} onClose={posts.closeEditor} />
+      )}
 
       {commentsPostId && (
         <CommentsSheet key={commentsPostId} postId={commentsPostId} author={meQuery.data} onClose={() => setCommentsPostId(null)} />

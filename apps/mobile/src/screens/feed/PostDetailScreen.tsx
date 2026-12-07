@@ -97,6 +97,7 @@ export default function PostDetailScreen() {
       ) : (
         <PostCard
           variant="feed"
+          photoDisplay="full"
           authorName={postAuthorName(post)}
           subtitle={post.author?.profile?.headline ?? 'Internably member'}
           timestamp={post.createdAt ? new Date(post.createdAt).toLocaleDateString() : undefined}

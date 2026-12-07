@@ -1,6 +1,7 @@
 import React from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from './Avatar';
+import { FEED_PHOTO_MAX_HEIGHT, fitPostPhoto, type PhotoSize } from './post-photo-layout';
 import { colors, radius, shadows, spacing, typography } from './theme';
 
 export type PostCardProps = {
@@ -11,6 +12,7 @@ export type PostCardProps = {
   avatarUrl?: string | null;
   content: string;
   imageUrl?: string | null;
+  photoDisplay?: 'preview' | 'full';
   likes?: number;
   comments?: number;
   liked?: boolean;
@@ -31,6 +33,31 @@ function isLikelyImageUrl(uri?: string | null) {
   return /(\.png|\.jpg|\.jpeg|\.webp|\.gif)$/i.test(uri.split('?')[0]);
 }
 
+function PostPhoto({ uri, display }: { uri: string; display: 'preview' | 'full' }) {
+  const [availableWidth, setAvailableWidth] = React.useState(0);
+  const [sourceSize, setSourceSize] = React.useState<PhotoSize>();
+  const size = sourceSize && fitPostPhoto(
+    sourceSize,
+    availableWidth,
+    display === 'preview' ? FEED_PHOTO_MAX_HEIGHT : undefined,
+  );
+
+  return (
+    <View
+      style={styles.photoFrame}
+      onLayout={({ nativeEvent }) => setAvailableWidth(nativeEvent.layout.width)}
+    >
+      <Image
+        accessibilityLabel="Post photo"
+        source={{ uri }}
+        resizeMode="contain"
+        style={[styles.postImage, size ?? styles.photoPlaceholder]}
+        onLoad={({ nativeEvent }) => setSourceSize(nativeEvent.source)}
+      />
+    </View>
+  );
+}
+
 export const PostCard = React.memo(function PostCard({
   variant = 'card',
   authorName,
@@ -39,6 +66,7 @@ export const PostCard = React.memo(function PostCard({
   avatarUrl,
   content,
   imageUrl,
+  photoDisplay = 'preview',
   likes = 0,
   comments = 0,
   liked = false,
@@ -54,7 +82,7 @@ export const PostCard = React.memo(function PostCard({
 }: PostCardProps) {
   const [optionsOpen, setOptionsOpen] = React.useState(false);
   const hasOptions = Boolean(onEdit || onDelete || onReport);
-  const showImage = isLikelyImageUrl(imageUrl);
+  const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
   const HeaderWrapper = onPressAuthor ? Pressable : View;
   const ContentWrapper = onPressPost ? Pressable : View;
 
@@ -104,10 +132,10 @@ export const PostCard = React.memo(function PostCard({
         </View>
       )}
 
-      {(!!content || showImage) && (
+      {(!!content || !!photoUri) && (
         <ContentWrapper onPress={onPressPost} accessibilityRole={onPressPost ? 'button' : undefined}>
           {!!content && <Text style={styles.contentText}>{content}</Text>}
-          {showImage && <Image source={{ uri: imageUrl as string }} style={styles.postImage} resizeMode="cover" />}
+          {!!photoUri && <PostPhoto key={photoUri} uri={photoUri} display={photoDisplay} />}
         </ContentWrapper>
       )}
 
@@ -206,12 +234,18 @@ const styles = StyleSheet.create({
     color: colors.text,
     ...typography.body,
   },
+  photoFrame: {
+    width: '100%',
+    alignItems: 'center',
+    marginTop: spacing.sm,
+  },
   postImage: {
+    borderRadius: radius.md,
+    backgroundColor: colors.border,
+  },
+  photoPlaceholder: {
     width: '100%',
     height: 220,
-    borderRadius: radius.md,
-    marginTop: spacing.sm,
-    backgroundColor: colors.border,
   },
   metricsRow: {
     marginTop: spacing.sm,

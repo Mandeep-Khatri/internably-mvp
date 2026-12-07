@@ -2,8 +2,8 @@ import { describe, expect, it } from '@jest/globals';
 import { hasCompletedProfileSetup, profileSetupRoute } from './profile-setup';
 
 describe('Profile setup routing', () => {
-  it('shows setup on first sign-in even when the app has inferred the school', () => {
-    const data = { id: 'new-account', profile: { school: { name: 'Example University' } } };
+  it('shows setup on first sign-in even with an inferred school and an existing avatar', () => {
+    const data = { id: 'new-account', profile: { school: { name: 'Example University' }, avatarUrl: 'https://example.com/avatar.jpg' } };
     expect(profileSetupRoute(true, { status: 'success', data })).toBe('onboarding');
   });
 

@@ -6,6 +6,7 @@ export type ProfileSetup = {
   graduationYear?: number | null;
   city?: string | null;
   company?: { name?: string | null } | null;
+  avatarUrl?: string | null;
   openToNetwork?: boolean;
   openToInternship?: boolean;
 };

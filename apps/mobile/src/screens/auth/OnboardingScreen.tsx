@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
-import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { useAuthStore } from '@/store/auth-store';
@@ -36,6 +36,8 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const [openToInternship, setOpenToInternship] = useState(profile.openToInternship ?? true);
   const [error, setError] = useState<string | null>(null);
   const queryClient = useQueryClient();
+  const profileFields = [headline, bio, school, major, graduationYear, city, internshipCompany];
+  const filledFields = profileFields.filter((field) => field.trim()).length;
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -82,12 +84,27 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Profile Setup</Text>
       </View>
+      <View
+        accessibilityRole="progressbar"
+        accessibilityLabel="Profile fields filled"
+        accessibilityValue={{ min: 0, max: profileFields.length, now: filledFields }}
+        style={styles.progressTrack}
+      >
+        <View style={[styles.progressFill, { width: `${100 * filledFields / profileFields.length}%` }]} />
+      </View>
       <View style={styles.content}>
         <View style={styles.intro}>
           <Text accessibilityRole="header" style={styles.title}>Complete your profile</Text>
           <Text style={styles.description}>Tell us a little about yourself and start connecting with your community.</Text>
-          <View style={styles.profileMark} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Feather name="user" size={27} color={colors.primary} />
+          <View style={styles.photoBlock}>
+            <View style={styles.profileMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              {profile.avatarUrl ? (
+                <Image source={{ uri: profile.avatarUrl }} style={styles.profileImage} />
+              ) : (
+                <Feather name="camera" size={30} color={colors.primary} />
+              )}
+            </View>
+            <Text style={styles.photoCaption}>{profile.avatarUrl ? 'Profile photo' : 'Add a photo after setup'}</Text>
           </View>
         </View>
 
@@ -98,7 +115,7 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
           <SetupField label="Major" placeholder="Enter your major" value={major} onChangeText={setMajor} />
           <SetupField label="Graduation year" placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
           <SetupField label="City" placeholder="Enter your city" value={city} onChangeText={setCity} />
-          <SetupField label="Internship or company" optional placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
+          <SetupField label="Internship/Company" optional placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
         </View>
 
         <View style={styles.preferences}>
@@ -158,20 +175,25 @@ function SetupPreference({ icon, label, description, value, onChange }: {
 const fontFamily = Platform.select({ ios: 'System', android: 'sans-serif', default: 'system-ui' });
 
 const styles = StyleSheet.create({
-  header: { alignItems: 'center', paddingHorizontal: spacing.lg, paddingVertical: 15, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  headerTitle: { fontFamily, fontWeight: '600', fontSize: 16, lineHeight: 22, color: colors.text },
-  content: { alignSelf: 'center', width: '100%', maxWidth: 520, paddingHorizontal: spacing.lg, paddingTop: spacing.xl, paddingBottom: spacing.xl },
-  intro: { marginBottom: spacing.lg },
+  header: { alignItems: 'center', justifyContent: 'center', minHeight: 48, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
+  headerTitle: { fontFamily, fontWeight: '600', fontSize: 17, lineHeight: 22, color: colors.text },
+  progressTrack: { alignSelf: 'center', width: '100%', maxWidth: 520, height: 6, borderRadius: radius.pill, backgroundColor: colors.border, overflow: 'hidden' },
+  progressFill: { height: '100%', backgroundColor: colors.primary, borderRadius: radius.pill },
+  content: { alignSelf: 'center', width: '100%', maxWidth: 520, paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: spacing.xl },
+  intro: { marginBottom: spacing.md },
   title: { fontFamily, fontSize: 30, lineHeight: 36, fontWeight: '700', letterSpacing: -0.8, color: colors.text },
   description: { fontFamily, fontSize: 15, lineHeight: 22, color: colors.muted, marginTop: spacing.xs },
-  profileMark: { alignSelf: 'center', width: 60, height: 60, marginTop: spacing.lg, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, borderRadius: radius.pill },
-  fields: { gap: 12 },
-  field: { gap: 5 },
+  photoBlock: { marginTop: spacing.sm, alignItems: 'center', gap: spacing.xs },
+  profileMark: { width: 72, height: 72, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.pill, overflow: 'hidden' },
+  profileImage: { width: '100%', height: '100%' },
+  photoCaption: { fontFamily, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.primary, textAlign: 'center' },
+  fields: { gap: 9 },
+  field: { gap: 3 },
   label: { fontFamily, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.text },
   optional: { fontWeight: '400', color: colors.muted },
-  input: { fontFamily, fontSize: 16, lineHeight: 22, color: colors.text, minHeight: 48, paddingHorizontal: spacing.md, paddingVertical: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
-  multiline: { minHeight: 70, textAlignVertical: 'top' },
-  preferences: { marginTop: spacing.xl, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  input: { fontFamily, fontSize: 16, lineHeight: 21, color: colors.text, minHeight: 44, paddingHorizontal: spacing.md, paddingVertical: 9, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
+  multiline: { minHeight: 52, textAlignVertical: 'top' },
+  preferences: { marginTop: spacing.lg, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   switchRow: {
     gap: spacing.md,
     minHeight: 56,

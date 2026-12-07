@@ -65,6 +65,13 @@ describe('MessagesGateway', () => {
     expect(emit).toHaveBeenCalledWith('message:received', notice);
   });
 
+  it('notifies only the two private participants of an updated read cursor', () => {
+    gateway.emitRead(['alice', 'bob'], 'thread-1');
+    expect(to).toHaveBeenCalledTimes(1);
+    expect(to).toHaveBeenCalledWith(['user:alice', 'user:bob']);
+    expect(emit).toHaveBeenCalledWith('conversation:read', { conversationId: 'thread-1' });
+  });
+
   function signedInSocket() {
     return { connected: true, data: { userId: 'alice', expiresAt: Date.now() + 10_000 } } as Socket;
   }

@@ -15,6 +15,7 @@ describe('MessagesService', () => {
     connection: { findUnique: jest.fn() },
     conversation: {
       create: jest.fn(),
+      findFirst: jest.fn(),
       findMany: jest.fn(),
       findUnique: jest.fn(),
     },
@@ -122,20 +123,52 @@ describe('MessagesService', () => {
 
   it('advances only the reader’s cursor, through the specified message, without moving it backward', async () => {
     const createdAt = new Date('2026-12-05T10:01:00Z');
-    prisma.message.findFirst.mockResolvedValue({ createdAt });
+    prisma.message.findFirst.mockResolvedValue({ createdAt, conversation: { members: [{ userId: 'peer' }] } });
     prisma.conversationMember.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     await expect(service.markRead('viewer', 'thread', 'seen')).resolves.toEqual({ ok: true });
     await service.markRead('viewer', 'thread', 'seen');
     expect(prisma.message.findFirst).toHaveBeenCalledWith({
-      where: { id: 'seen', conversationId: 'thread', conversation: { members: { some: { userId: 'viewer' } } } },
-      select: { createdAt: true },
+      where: { id: 'seen', conversationId: 'thread', senderId: { not: 'viewer' }, conversation: { members: { some: { userId: 'viewer' } } } },
+      select: {
+        createdAt: true,
+        conversation: { select: { members: { where: { userId: { not: 'viewer' } }, select: { userId: true }, take: 2 } } },
+      },
     });
     expect(prisma.conversationMember.updateMany).toHaveBeenCalledWith({
-      where: { conversationId: 'thread', userId: 'viewer', OR: [{ lastReadAt: null }, { lastReadAt: { lt: createdAt } }] },
+      where: {
+        conversationId: 'thread', userId: 'viewer',
+        AND: [
+          { OR: [{ lastReadAt: null }, { lastReadAt: { lt: createdAt } }] },
+          { OR: [{ historyClearedAt: null }, { historyClearedAt: { lt: createdAt } }] },
+        ],
+      },
       data: { lastReadAt: createdAt },
     });
     expect(gateway.emitRead).toHaveBeenCalledTimes(1);
-    expect(gateway.emitRead).toHaveBeenCalledWith('viewer', 'thread');
+    expect(gateway.emitRead).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
+  });
+
+  it('exposes only the other participant’s cursor in a private thread', async () => {
+    const peerCursor = new Date('2026-12-07T12:00:00Z');
+    const viewer = { userId: 'viewer', user: { id: 'viewer' }, lastReadAt: null };
+    const peer = { userId: 'peer', user: { id: 'peer' }, lastReadAt: peerCursor };
+    prisma.conversation.findFirst.mockResolvedValueOnce({ id: 'thread', members: [viewer, peer] });
+    const result = await service.conversation('viewer', 'thread');
+    expect(result.peerLastReadAt).toBe(peerCursor);
+    expect(result.members).toEqual([{ userId: viewer.userId, user: viewer.user }, { userId: peer.userId, user: peer.user }]);
+    expect(prisma.conversation.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'thread', members: { some: { userId: 'viewer' } } },
+    }));
+    prisma.conversation.findFirst.mockResolvedValueOnce(null);
+    await expect(service.conversation('nonmember', 'thread')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('does not broadcast a peer receipt in a conversation with more than two participants', async () => {
+    const createdAt = new Date('2026-12-07T12:00:00Z');
+    prisma.message.findFirst.mockResolvedValueOnce({ createdAt, conversation: { members: [{ userId: 'peer1' }, { userId: 'peer2' }] } });
+    prisma.conversationMember.updateMany.mockResolvedValueOnce({ count: 1 });
+    await service.markRead('viewer', 'thread', 'seen');
+    expect(gateway.emitRead).toHaveBeenCalledWith(['viewer'], 'thread');
   });
 
   it('does not update the cursor when the requested message is outside the reader’s thread', async () => {

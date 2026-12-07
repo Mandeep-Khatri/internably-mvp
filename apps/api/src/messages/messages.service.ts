@@ -82,10 +82,17 @@ export class MessagesService {
   async conversation(userId: string, conversationId: string) {
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, members: { some: { userId } } },
-      select: { id: true, members: { select: participant } },
+      select: { id: true, members: { select: { ...participant, lastReadAt: true } } },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
-    return { ...conversation, photoMessagesEnabled: true, chatActionsEnabled: true };
+    const peer = conversation.members.length === 2 ? conversation.members.find((member) => member.userId !== userId) : undefined;
+    return {
+      id: conversation.id,
+      members: conversation.members.map(({ userId, user }) => ({ userId, user })),
+      photoMessagesEnabled: true,
+      chatActionsEnabled: true,
+      ...(peer && { peerLastReadAt: peer.lastReadAt }),
+    };
   }
 
   async clearConversation(userId: string, conversationId: string) {
@@ -164,10 +171,14 @@ export class MessagesService {
       where: {
         id: messageId,
         conversationId,
+        senderId: { not: userId },
         ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }),
         conversation: { members: { some: { userId } } },
       },
-      select: { createdAt: true },
+      select: {
+        createdAt: true,
+        conversation: { select: { members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
+      },
     });
     if (!message) throw new NotFoundException('Message not found');
 
@@ -175,11 +186,18 @@ export class MessagesService {
     const { count } = await this.prisma.conversationMember.updateMany({
       where: {
         conversationId, userId,
-        OR: [{ lastReadAt: null }, { lastReadAt: { lt: message.createdAt } }],
+        AND: [
+          { OR: [{ lastReadAt: null }, { lastReadAt: { lt: message.createdAt } }] },
+          { OR: [{ historyClearedAt: null }, { historyClearedAt: { lt: message.createdAt } }] },
+        ],
       },
       data: { lastReadAt: message.createdAt },
     });
-    if (count) this.messagesGateway.emitRead(userId, conversationId);
+    if (count) {
+      const peers = message.conversation.members;
+      const recipients = peers.length === 1 ? [userId, peers[0].userId] : [userId];
+      this.messagesGateway.emitRead(recipients, conversationId);
+    }
     return { ok: true };
   }
 

@@ -63,8 +63,9 @@ export class MessagesGateway implements OnGatewayInit<Namespace>, OnGatewayConne
     this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('message:received', notice);
   }
 
-  emitRead(userId: string, conversationId: string) {
-    this.namespace?.to(this.userRoom(userId)).emit('conversation:read', { conversationId });
+  emitRead(recipientIds: string[], conversationId: string) {
+    if (!recipientIds.length) return;
+    this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('conversation:read', { conversationId });
   }
 
   emitHistoryCleared(userId: string, conversationId: string, clearedAt: string) {

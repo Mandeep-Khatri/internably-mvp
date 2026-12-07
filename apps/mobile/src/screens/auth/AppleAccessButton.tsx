@@ -6,6 +6,7 @@ import { appleLogin } from '@/api/apple-auth';
 import { useAppleSignupStore } from '@/store/apple-signup-store';
 import { useAuthStore } from '@/store/auth-store';
 import { appleCancelled, appleErrorMessage, appleNative, getAppleCredential, useAppleAvailability } from './apple-native';
+import { socialButtonFrame, socialButtonHeight } from './social-button-style';
 
 export default function AppleAccessButton({ disabled = false }: { disabled?: boolean }) {
   const available = useAppleAvailability();
@@ -44,11 +45,14 @@ export default function AppleAccessButton({ disabled = false }: { disabled?: boo
 
   return (
     <View style={styles.wrap}>
-      <View pointerEvents={disabled || busy ? 'none' : 'auto'} style={disabled || busy ? styles.disabled : undefined}>
+      <View
+        pointerEvents={disabled || busy ? 'none' : 'auto'}
+        style={[styles.buttonFrame, (disabled || busy) && styles.disabled]}
+      >
         <AppleAuthenticationButton
           buttonType={AppleAuthenticationButtonType.CONTINUE}
-          buttonStyle={AppleAuthenticationButtonStyle.BLACK}
-          cornerRadius={12}
+          buttonStyle={AppleAuthenticationButtonStyle.WHITE}
+          cornerRadius={socialButtonFrame.borderRadius - socialButtonFrame.borderWidth}
           style={styles.button}
           onPress={() => void signIn()}
         />
@@ -61,7 +65,8 @@ export default function AppleAccessButton({ disabled = false }: { disabled?: boo
 
 const styles = StyleSheet.create({
   wrap: { marginTop: spacing.sm },
-  button: { width: '100%', height: 52 },
+  buttonFrame: socialButtonFrame,
+  button: { width: '100%', height: socialButtonHeight - 2 * socialButtonFrame.borderWidth },
   disabled: { opacity: 0.5 },
   note: { color: colors.muted, marginTop: spacing.xs },
   error: { color: '#B42318', marginTop: spacing.xs },

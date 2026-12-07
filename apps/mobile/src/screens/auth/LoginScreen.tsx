@@ -13,6 +13,7 @@ import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import InternablyLogo from '../shared/InternablyLogo';
 import AppleAccessButton from './AppleAccessButton';
+import { socialButtonFrame, socialButtonHeight } from './social-button-style';
 
 type GoogleSignInModule = typeof import('react-native-nitro-google-signin');
 let GoogleNative: GoogleSignInModule | null = null;
@@ -301,10 +302,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   social: {
-    minHeight: 52,
-    borderWidth: 1,
-    borderColor: '#BFDFA9',
-    borderRadius: 16,
+    ...socialButtonFrame,
+    minHeight: socialButtonHeight,
     marginTop: spacing.lg,
     flexDirection: 'row',
     alignItems: 'center',

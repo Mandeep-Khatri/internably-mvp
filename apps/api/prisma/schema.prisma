@@ -38,6 +38,7 @@ enum NotificationType {
 enum MessageType {
   TEXT
   POST_SHARE
+  PHOTO
 }
 
 enum GroupType {
@@ -362,8 +363,18 @@ model Message {
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
   sharedPost     Post?        @relation(fields: [sharedPostId], references: [id], onDelete: SetNull)
+  photo          MessagePhoto?
 
   @@index([sharedPostId])
+}
+
+model MessagePhoto {
+  messageId String  @id
+  mimeType  String
+  width     Int
+  height    Int
+  data      Bytes
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
 }
 
 model Notification {

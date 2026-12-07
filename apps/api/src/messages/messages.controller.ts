@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { CreateConversationDto, MarkConversationReadDto, SendMessageDto } from './dto/messages.dto';
+import { CreateConversationDto, MarkConversationReadDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
 import { MessagesService } from './messages.service';
 
 @Controller()
@@ -43,5 +43,16 @@ export class MessagesController {
     @Body() dto: SendMessageDto,
   ) {
     return this.messagesService.sendMessage(user.sub, id, dto);
+  }
+
+  @Post('conversations/:id/photo-messages')
+  sendPhoto(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Body() dto: SendPhotoMessageDto) {
+    return this.messagesService.sendPhoto(user.sub, id, dto);
+  }
+
+  @Get('conversations/:id/messages/:messageId/photo')
+  @Header('Cache-Control', 'private, no-store')
+  photo(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Param('messageId') messageId: string) {
+    return this.messagesService.photo(user.sub, id, messageId);
   }
 }

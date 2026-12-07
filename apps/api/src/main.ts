@@ -2,6 +2,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { registerChatPhotoBodyParser } from './messages/chat-photo-http';
 
 async function bootstrap() {
   if (process.env.NODE_ENV === 'production') {
@@ -17,6 +18,7 @@ async function bootstrap() {
   app.enableCors(allowedOrigins?.length ? { origin: allowedOrigins } : undefined);
   app.enableShutdownHooks();
   app.setGlobalPrefix('api');
+  registerChatPhotoBodyParser(app);
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 
   const config = new DocumentBuilder()

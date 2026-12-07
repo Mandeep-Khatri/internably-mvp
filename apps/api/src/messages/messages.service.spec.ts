@@ -1,9 +1,11 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MessagesGateway } from './messages.gateway';
 import { MessagesService } from './messages.service';
 import { MessageAccessService } from './message-access.service';
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkxoAAAAASUVORK5CYII=';
 
 describe('MessagesService', () => {
   const prisma = {
@@ -21,6 +23,7 @@ describe('MessagesService', () => {
       findFirst: jest.fn(),
       groupBy: jest.fn(),
     },
+    messagePhoto: { findFirst: jest.fn() },
     post: { findUnique: jest.fn() },
   };
   const notifications = { createMany: jest.fn() };
@@ -91,6 +94,55 @@ describe('MessagesService', () => {
       ForbiddenException,
     );
     expect(prisma.conversation.create).not.toHaveBeenCalled();
+  });
+
+  it('sends photos with optional captions and never broadcasts the image bytes', async () => {
+    prisma.conversation.findUnique.mockResolvedValue({ members: [{ userId: 'user-a' }, { userId: 'user-b' }] });
+    prisma.connection.findUnique.mockResolvedValue({ id: 'connection-1' });
+    prisma.block.findFirst.mockResolvedValue(null);
+    prisma.message.create.mockResolvedValue({ id: 'message-1', type: 'PHOTO', content: '' });
+    notifications.createMany.mockResolvedValue(undefined);
+
+    await expect(service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG })).resolves.toEqual({
+      id: 'message-1', type: 'PHOTO', content: '',
+    });
+    await service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG, content: ' Caption ' });
+    expect(prisma.message.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: {
+        conversationId: 'conversation-1', senderId: 'user-a', type: 'PHOTO', content: 'Caption',
+        photo: { create: { mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(PNG, 'base64') } },
+      },
+    }));
+    expect(gateway.emitMessage).toHaveBeenCalledWith(['user-b'], {
+      conversationId: 'conversation-1', messageId: 'message-1', type: 'PHOTO',
+      senderName: 'A connection', senderAvatarUrl: undefined,
+    });
+    expect(notifications.createMany).toHaveBeenCalledWith([expect.objectContaining({ body: 'A connection sent you a photo.' })]);
+  });
+
+  it('rejects photo sends from outsiders or blocked connections and rejects unsupported files', async () => {
+    prisma.conversation.findUnique.mockResolvedValue({ members: [{ userId: 'user-a' }, { userId: 'user-b' }] });
+    const dto = { imageBase64: PNG };
+    await expect(service.sendPhoto('outsider', 'conversation-1', dto)).rejects.toBeInstanceOf(NotFoundException);
+    prisma.connection.findUnique.mockResolvedValue({ id: 'connection-1' });
+    prisma.block.findFirst.mockResolvedValueOnce({ id: 'block-1' }).mockResolvedValue(null);
+    await expect(service.sendPhoto('user-a', 'conversation-1', dto)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.sendPhoto('user-a', 'conversation-1', { imageBase64: 'bm90IGFuIGltYWdl' })).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it('only fetches photo data for the given message, conversation and member', async () => {
+    prisma.messagePhoto.findFirst
+      .mockResolvedValueOnce({ mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(PNG, 'base64') })
+      .mockResolvedValueOnce(null);
+    await expect(service.photo('user-a', 'conversation-1', 'message-1')).resolves.toEqual({
+      mimeType: 'image/png', width: 1, height: 1, base64: PNG,
+    });
+    await expect(service.photo('outsider', 'conversation-1', 'message-1')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.messagePhoto.findFirst).toHaveBeenLastCalledWith({
+      where: { messageId: 'message-1', message: { conversationId: 'conversation-1', conversation: { members: { some: { userId: 'outsider' } } } } },
+      select: { mimeType: true, width: true, height: true, data: true },
+    });
   });
 
   it('creates a post-share message for an accepted connection', async () => {

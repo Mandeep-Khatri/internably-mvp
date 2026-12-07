@@ -1,17 +1,21 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { MessageType, NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { SendMessageDto } from './dto/messages.dto';
+import { SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
+import { decodeChatPhoto } from './chat-photo';
 import { MessagesGateway } from './messages.gateway';
 import { MessageAccessService } from './message-access.service';
 
 @Injectable()
 export class MessagesService {
+  private readonly logger = new Logger(MessagesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
@@ -47,7 +51,7 @@ export class MessagesService {
     return conversations.map((conversation) => {
       const latest = latestIncoming.get(conversation.id);
       const lastReadAt = conversation.members.find((member) => member.userId === userId)?.lastReadAt;
-      return { ...conversation, hasUnread: !!latest && (!lastReadAt || latest > lastReadAt) };
+      return { ...conversation, photoMessagesEnabled: true, hasUnread: !!latest && (!lastReadAt || latest > lastReadAt) };
     });
   }
 
@@ -179,6 +183,60 @@ export class MessagesService {
       })),
     );
 
+    this.emitNotice(peerIds, conversationId, message);
+    return message;
+  }
+
+  async sendPhoto(userId: string, conversationId: string, dto: SendPhotoMessageDto) {
+    const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
+    const photo = decodeChatPhoto(dto.imageBase64);
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId,
+        senderId: userId,
+        type: MessageType.PHOTO,
+        content: dto.content?.trim() ?? '',
+        photo: { create: photo },
+      },
+      include: { sender: { include: { profile: true } } },
+    });
+
+    this.emitNotice(peerIds, conversationId, message);
+    // The photo is already durably stored; a push failure should not ask the sender to retry.
+    void this.notificationsService.createMany(
+      peerIds.map((peerId) => ({
+        userId: peerId,
+        actorId: userId,
+        type: NotificationType.MESSAGE,
+        title: 'New photo message',
+        body: 'A connection sent you a photo.',
+        entityId: conversationId,
+        pushData: { kind: 'message', conversationId },
+      })),
+    ).catch(() => this.logger.warn('Could not notify photo message recipients'));
+    return message;
+  }
+
+  async photo(userId: string, conversationId: string, messageId: string) {
+    const photo = await this.prisma.messagePhoto.findFirst({
+      where: {
+        messageId,
+        message: { conversationId, conversation: { members: { some: { userId } } } },
+      },
+      select: { mimeType: true, width: true, height: true, data: true },
+    });
+    if (!photo) throw new NotFoundException('Photo not found');
+    return { mimeType: photo.mimeType, width: photo.width, height: photo.height, base64: Buffer.from(photo.data).toString('base64') };
+  }
+
+  private emitNotice(peerIds: string[], conversationId: string, message: {
+    id: string;
+    type: MessageType;
+    sender?: {
+      username: string | null;
+      profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
+    } | null;
+  }) {
     const sender = message.sender;
     const senderName = [sender?.profile?.firstName, sender?.profile?.lastName]
       .map((part) => part?.trim()).filter(Boolean).join(' ') || sender?.username || 'A connection';
@@ -189,7 +247,5 @@ export class MessagesService {
       senderName,
       senderAvatarUrl: sender?.profile?.avatarUrl,
     });
-
-    return message;
   }
 }

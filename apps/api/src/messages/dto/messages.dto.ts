@@ -1,4 +1,5 @@
 import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { CHAT_PHOTO_MAX_BASE64 } from '../chat-photo';
 
 export class CreateConversationDto {
   @IsString()
@@ -23,4 +24,16 @@ export class MarkConversationReadDto {
   @IsNotEmpty()
   @MaxLength(128)
   messageId!: string;
+}
+
+export class SendPhotoMessageDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  content?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(CHAT_PHOTO_MAX_BASE64)
+  imageBase64!: string;
 }

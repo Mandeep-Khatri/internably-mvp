@@ -246,7 +246,7 @@ export default function LoginScreen() {
       >
         <Text style={styles.socialIcon}>G</Text>
         <Text style={styles.socialText}>
-          {googleMutation.isPending ? 'Signing in with Google...' : 'Log In with Google'}
+          {googleMutation.isPending ? 'Signing in with Google...' : 'Continue with Google'}
         </Text>
       </Pressable>
       {!!googleError && <Text style={styles.error}>{googleError}</Text>}

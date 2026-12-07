@@ -67,6 +67,10 @@ export class MessagesGateway implements OnGatewayInit<Namespace>, OnGatewayConne
     this.namespace?.to(this.userRoom(userId)).emit('conversation:read', { conversationId });
   }
 
+  emitHistoryCleared(userId: string, conversationId: string, clearedAt: string) {
+    this.namespace?.to(this.userRoom(userId)).emit('conversation:cleared', { conversationId, clearedAt });
+  }
+
   @SubscribeMessage('conversation:typing')
   async relayTyping(@ConnectedSocket() socket: Socket, @MessageBody() update: unknown) {
     const { userId, expiresAt } = socket.data;

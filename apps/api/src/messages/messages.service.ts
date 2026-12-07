@@ -12,6 +12,16 @@ import { decodeChatPhoto } from './chat-photo';
 import { MessagesGateway } from './messages.gateway';
 import { MessageAccessService } from './message-access.service';
 
+const chatUser = {
+  select: {
+    id: true,
+    username: true,
+    profile: { select: { firstName: true, lastName: true, avatarUrl: true } },
+  },
+} as const;
+const participant = { userId: true, user: chatUser } as const;
+const membershipSummary = { conversationId: true, userId: true, joinedAt: true, lastReadAt: true } as const;
+
 @Injectable()
 export class MessagesService {
   private readonly logger = new Logger(MessagesService.name);
@@ -27,7 +37,7 @@ export class MessagesService {
     const conversations = await this.prisma.conversation.findMany({
       where: { members: { some: { userId } } },
       include: {
-        members: { include: { user: { include: { profile: true } } } },
+        members: { select: { ...membershipSummary, user: chatUser, historyClearedAt: true } },
         messages: {
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -36,23 +46,69 @@ export class MessagesService {
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (!conversations.length) return [];
+    const visible = conversations.filter((conversation) => {
+      const clearedAt = conversation.members.find((member) => member.userId === userId)?.historyClearedAt;
+      const latest = conversation.messages[0]?.createdAt;
+      return !clearedAt || (latest && latest > clearedAt);
+    });
+    if (!visible.length) return [];
 
     // Use the latest incoming message, not the most recent preview (which may be our own).
     const incoming = await this.prisma.message.groupBy({
       by: ['conversationId'],
       where: {
-        conversationId: { in: conversations.map(({ id }) => id) },
+        conversationId: { in: visible.map(({ id }) => id) },
         senderId: { not: userId },
       },
       _max: { createdAt: true },
     });
     const latestIncoming = new Map(incoming.map((row) => [row.conversationId, row._max.createdAt]));
-    return conversations.map((conversation) => {
+    return visible.map((conversation) => {
       const latest = latestIncoming.get(conversation.id);
-      const lastReadAt = conversation.members.find((member) => member.userId === userId)?.lastReadAt;
-      return { ...conversation, photoMessagesEnabled: true, hasUnread: !!latest && (!lastReadAt || latest > lastReadAt) };
+      const ownMembership = conversation.members.find((member) => member.userId === userId);
+      return {
+        ...conversation,
+        members: conversation.members.map(({ conversationId, userId, joinedAt, lastReadAt, user }) =>
+          ({ conversationId, userId, joinedAt, lastReadAt, user })),
+        photoMessagesEnabled: true,
+        chatActionsEnabled: true,
+        hasUnread: !!latest
+          && (!ownMembership?.historyClearedAt || latest > ownMembership.historyClearedAt)
+          && (!ownMembership?.lastReadAt || latest > ownMembership.lastReadAt),
+      };
     });
+  }
+
+  async conversation(userId: string, conversationId: string) {
+    const conversation = await this.prisma.conversation.findFirst({
+      where: { id: conversationId, members: { some: { userId } } },
+      select: { id: true, members: { select: participant } },
+    });
+    if (!conversation) throw new NotFoundException('Conversation not found');
+    return { ...conversation, photoMessagesEnabled: true, chatActionsEnabled: true };
+  }
+
+  async clearConversation(userId: string, conversationId: string) {
+    const clearedAt = await this.prisma.$transaction(async (tx) => {
+      // Use the database's clock, the same one that timestamps new messages.
+      // GREATEST keeps concurrent delete requests from moving the cutoff backwards.
+      const [membership] = await tx.$queryRaw<{ historyClearedAt: Date }[]>`
+        UPDATE "ConversationMember"
+        SET "historyClearedAt" = GREATEST(
+          "historyClearedAt", (statement_timestamp() AT TIME ZONE 'UTC')::timestamp(3)
+        )
+        WHERE "userId" = ${userId} AND "conversationId" = ${conversationId}
+        RETURNING "historyClearedAt"
+      `;
+      if (!membership) throw new NotFoundException('Conversation not found');
+      await tx.notification.deleteMany({
+        where: { userId, type: NotificationType.MESSAGE, entityId: conversationId, createdAt: { lte: membership.historyClearedAt } },
+      });
+      return membership.historyClearedAt.toISOString();
+    });
+
+    this.messagesGateway.emitHistoryCleared(userId, conversationId, clearedAt);
+    return { ok: true, clearedAt };
   }
 
   async createConversation(userId: string, peerId: string) {
@@ -65,7 +121,7 @@ export class MessagesService {
           { members: { some: { userId: peerId } } },
         ],
       },
-      include: { members: true },
+      include: { members: { select: membershipSummary } },
     });
     const existing = candidates.find(
       (conversation) =>
@@ -81,23 +137,20 @@ export class MessagesService {
           create: [{ userId }, { userId: peerId }],
         },
       },
-      include: { members: true },
+      include: { members: { select: membershipSummary } },
     });
   }
 
   async messages(userId: string, conversationId: string) {
-    const membership = await this.prisma.conversationMember.findUnique({
-      where: { conversationId_userId: { conversationId, userId } },
-    });
-    if (!membership) throw new NotFoundException('Conversation not found');
+    const membership = await this.requireMembership(userId, conversationId);
 
     return this.prisma.message.findMany({
-      where: { conversationId },
+      where: { conversationId, ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }) },
       include: {
-        sender: { include: { profile: true } },
+        sender: chatUser,
         sharedPost: {
           include: {
-            author: { include: { profile: true } },
+            author: chatUser,
           },
         },
       },
@@ -106,8 +159,14 @@ export class MessagesService {
   }
 
   async markRead(userId: string, conversationId: string, messageId: string) {
+    const membership = await this.requireMembership(userId, conversationId);
     const message = await this.prisma.message.findFirst({
-      where: { id: messageId, conversationId, conversation: { members: { some: { userId } } } },
+      where: {
+        id: messageId,
+        conversationId,
+        ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }),
+        conversation: { members: { some: { userId } } },
+      },
       select: { createdAt: true },
     });
     if (!message) throw new NotFoundException('Message not found');
@@ -158,10 +217,10 @@ export class MessagesService {
         sharedPostId: sharedPostId ?? null,
       },
       include: {
-        sender: { include: { profile: true } },
+        sender: chatUser,
         sharedPost: {
           include: {
-            author: { include: { profile: true } },
+            author: chatUser,
           },
         },
       },
@@ -198,7 +257,7 @@ export class MessagesService {
         content: dto.content?.trim() ?? '',
         photo: { create: photo },
       },
-      include: { sender: { include: { profile: true } } },
+      include: { sender: chatUser },
     });
 
     this.emitNotice(peerIds, conversationId, message);
@@ -218,15 +277,29 @@ export class MessagesService {
   }
 
   async photo(userId: string, conversationId: string, messageId: string) {
+    const membership = await this.requireMembership(userId, conversationId);
     const photo = await this.prisma.messagePhoto.findFirst({
       where: {
         messageId,
-        message: { conversationId, conversation: { members: { some: { userId } } } },
+        message: {
+          conversationId,
+          ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }),
+          conversation: { members: { some: { userId } } },
+        },
       },
       select: { mimeType: true, width: true, height: true, data: true },
     });
     if (!photo) throw new NotFoundException('Photo not found');
     return { mimeType: photo.mimeType, width: photo.width, height: photo.height, base64: Buffer.from(photo.data).toString('base64') };
+  }
+
+  private async requireMembership(userId: string, conversationId: string) {
+    const membership = await this.prisma.conversationMember.findUnique({
+      where: { conversationId_userId: { conversationId, userId } },
+      select: { historyClearedAt: true },
+    });
+    if (!membership) throw new NotFoundException('Conversation not found');
+    return membership;
   }
 
   private emitNotice(peerIds: string[], conversationId: string, message: {

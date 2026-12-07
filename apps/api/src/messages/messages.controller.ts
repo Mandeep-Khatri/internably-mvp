@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CreateConversationDto, MarkConversationReadDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
@@ -20,6 +20,16 @@ export class MessagesController {
     @Body() dto: CreateConversationDto,
   ) {
     return this.messagesService.createConversation(user.sub, dto.peerId);
+  }
+
+  @Get('conversations/:id')
+  conversation(@CurrentUser() user: { sub: string }, @Param('id') id: string) {
+    return this.messagesService.conversation(user.sub, id);
+  }
+
+  @Delete('conversations/:id')
+  clearConversation(@CurrentUser() user: { sub: string }, @Param('id') id: string) {
+    return this.messagesService.clearConversation(user.sub, id);
   }
 
   @Get('conversations/:id/messages')

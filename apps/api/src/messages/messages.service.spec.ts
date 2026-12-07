@@ -8,7 +8,9 @@ import { MessageAccessService } from './message-access.service';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkxoAAAAASUVORK5CYII=';
 
 describe('MessagesService', () => {
+  const transaction = { $queryRaw: jest.fn(), notification: { deleteMany: jest.fn() } };
   const prisma = {
+    $transaction: jest.fn(),
     block: { findFirst: jest.fn() },
     connection: { findUnique: jest.fn() },
     conversation: {
@@ -27,18 +29,75 @@ describe('MessagesService', () => {
     post: { findUnique: jest.fn() },
   };
   const notifications = { createMany: jest.fn() };
-  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn() };
+  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn(), emitHistoryCleared: jest.fn() };
 
   let service: MessagesService;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    prisma.$transaction.mockImplementation((run) => run(transaction));
+    prisma.conversationMember.findUnique.mockResolvedValue({ historyClearedAt: null });
     service = new MessagesService(
       prisma as unknown as PrismaService,
       notifications as unknown as NotificationsService,
       gateway as unknown as MessagesGateway,
       new MessageAccessService(prisma as unknown as PrismaService),
     );
+  });
+
+  it('removes a cleared conversation from the inbox until a newer message arrives, without reviving old unread state', async () => {
+    const cutoff = new Date('2026-12-07T12:00:00Z');
+    const newer = new Date('2026-12-07T12:01:00Z');
+    const members = [{ userId: 'viewer', historyClearedAt: cutoff }, { userId: 'peer', historyClearedAt: null }];
+    prisma.conversation.findMany.mockResolvedValueOnce([
+      { id: 'closed', members, messages: [{ senderId: 'peer', createdAt: cutoff }] },
+      { id: 'reopened', members, messages: [{ senderId: 'viewer', createdAt: newer }] },
+      { id: 'new-incoming', members, messages: [{ senderId: 'peer', createdAt: newer }] },
+    ]);
+    prisma.message.groupBy.mockResolvedValueOnce([
+      { conversationId: 'reopened', _max: { createdAt: cutoff } },
+      { conversationId: 'new-incoming', _max: { createdAt: newer } },
+    ]);
+    const inbox = await service.conversations('viewer');
+    expect(inbox.map(({ id, hasUnread }) => [id, hasUnread])).toEqual([['reopened', false], ['new-incoming', true]]);
+    expect(inbox[0].members[0]).not.toHaveProperty('historyClearedAt');
+  });
+
+  it('clears only the requester’s membership and related notifications, and notifies only their devices', async () => {
+    const cutoff = new Date('2026-12-07T12:00:00Z');
+    transaction.$queryRaw.mockResolvedValueOnce([{ historyClearedAt: cutoff }]);
+    await expect(service.clearConversation('viewer', 'thread')).resolves.toEqual({ ok: true, clearedAt: cutoff.toISOString() });
+    expect(transaction.$queryRaw).toHaveBeenCalledWith(expect.any(Array), 'viewer', 'thread');
+    expect(transaction.notification.deleteMany).toHaveBeenCalledWith({
+      where: { userId: 'viewer', type: 'MESSAGE', entityId: 'thread', createdAt: { lte: cutoff } },
+    });
+    expect(gateway.emitHistoryCleared).toHaveBeenCalledTimes(1);
+    expect(gateway.emitHistoryCleared).toHaveBeenCalledWith('viewer', 'thread', cutoff.toISOString());
+  });
+
+  it('rejects a nonmember’s clear request and leaves all notifications intact', async () => {
+    transaction.$queryRaw.mockResolvedValueOnce([]);
+    await expect(service.clearConversation('outsider', 'thread')).rejects.toBeInstanceOf(NotFoundException);
+    expect(transaction.notification.deleteMany).not.toHaveBeenCalled();
+    expect(gateway.emitHistoryCleared).not.toHaveBeenCalled();
+  });
+
+  it('limits chat history, photo access, and read receipts to messages newer than the requester’s cutoff', async () => {
+    const cutoff = new Date('2026-12-07T12:00:00Z');
+    prisma.conversationMember.findUnique.mockResolvedValue({ historyClearedAt: cutoff });
+    prisma.message.findMany.mockResolvedValueOnce([]);
+    prisma.messagePhoto.findFirst.mockResolvedValueOnce(null);
+    prisma.message.findFirst.mockResolvedValueOnce(null);
+    await expect(service.messages('viewer', 'thread')).resolves.toEqual([]);
+    await expect(service.photo('viewer', 'thread', 'old')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.markRead('viewer', 'thread', 'old')).rejects.toBeInstanceOf(NotFoundException);
+    const scope = { conversationId: 'thread', createdAt: { gt: cutoff } };
+    expect(prisma.message.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: scope }));
+    expect(prisma.messagePhoto.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ message: expect.objectContaining(scope) }),
+    }));
+    expect(prisma.message.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(scope) }));
+    expect(prisma.conversationMember.updateMany).not.toHaveBeenCalled();
   });
 
   it('detects an unread chat even if the most recent message was sent by the viewer', async () => {

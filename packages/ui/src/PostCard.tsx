@@ -1,6 +1,7 @@
 import React from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from './Avatar';
+import { PostPhotoViewer } from './PostPhotoViewer';
 import { FEED_PHOTO_MAX_HEIGHT, fitPostPhoto, type PhotoSize } from './post-photo-layout';
 import { colors, radius, shadows, spacing, typography } from './theme';
 
@@ -36,6 +37,7 @@ function isLikelyImageUrl(uri?: string | null) {
 function PostPhoto({ uri, display }: { uri: string; display: 'preview' | 'full' }) {
   const [availableWidth, setAvailableWidth] = React.useState(0);
   const [sourceSize, setSourceSize] = React.useState<PhotoSize>();
+  const [viewerOpen, setViewerOpen] = React.useState(false);
   const size = sourceSize && fitPostPhoto(
     sourceSize,
     availableWidth,
@@ -47,13 +49,20 @@ function PostPhoto({ uri, display }: { uri: string; display: 'preview' | 'full' 
       style={styles.photoFrame}
       onLayout={({ nativeEvent }) => setAvailableWidth(nativeEvent.layout.width)}
     >
-      <Image
-        accessibilityLabel="Post photo"
-        source={{ uri }}
-        resizeMode="contain"
-        style={[styles.postImage, size ?? styles.photoPlaceholder]}
-        onLoad={({ nativeEvent }) => setSourceSize(nativeEvent.source)}
-      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="View full-screen photo"
+        onPress={() => setViewerOpen(true)}
+        style={size ?? styles.photoPlaceholder}
+      >
+        <Image
+          source={{ uri }}
+          resizeMode="contain"
+          style={styles.postImage}
+          onLoad={({ nativeEvent }) => setSourceSize(nativeEvent.source)}
+        />
+      </Pressable>
+      {viewerOpen && <PostPhotoViewer uri={uri} initialSize={sourceSize} onClose={() => setViewerOpen(false)} />}
     </View>
   );
 }
@@ -83,8 +92,8 @@ export const PostCard = React.memo(function PostCard({
   const [optionsOpen, setOptionsOpen] = React.useState(false);
   const hasOptions = Boolean(onEdit || onDelete || onReport);
   const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
+  const hasCaption = Boolean(content.trim());
   const HeaderWrapper = onPressAuthor ? Pressable : View;
-  const ContentWrapper = onPressPost ? Pressable : View;
 
   return (
     <View style={variant === 'feed' ? styles.feedPost : styles.card}>
@@ -132,11 +141,16 @@ export const PostCard = React.memo(function PostCard({
         </View>
       )}
 
-      {(!!content || !!photoUri) && (
-        <ContentWrapper onPress={onPressPost} accessibilityRole={onPressPost ? 'button' : undefined}>
-          {!!content && <Text style={styles.contentText}>{content}</Text>}
-          {!!photoUri && <PostPhoto key={photoUri} uri={photoUri} display={photoDisplay} />}
-        </ContentWrapper>
+      {hasCaption && (onPressPost ? (
+        <Pressable onPress={onPressPost} accessibilityRole="button" accessibilityHint="Opens the post">
+          <Text style={styles.contentText}>{content}</Text>
+        </Pressable>
+      ) : <Text style={styles.contentText}>{content}</Text>)}
+      {!!photoUri && <PostPhoto key={photoUri} uri={photoUri} display={photoDisplay} />}
+      {!hasCaption && !!photoUri && !!onPressPost && (
+        <Pressable onPress={onPressPost} accessibilityRole="button" style={styles.viewPost}>
+          <Text style={styles.viewPostText}>View post</Text>
+        </Pressable>
       )}
 
       <View style={styles.metricsRow}>
@@ -240,12 +254,24 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   postImage: {
+    width: '100%',
+    height: '100%',
     borderRadius: radius.md,
     backgroundColor: colors.border,
   },
   photoPlaceholder: {
     width: '100%',
     height: 220,
+  },
+  viewPost: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  viewPostText: {
+    ...typography.secondary,
+    color: colors.primary,
+    fontWeight: '600',
   },
   metricsRow: {
     marginTop: spacing.sm,

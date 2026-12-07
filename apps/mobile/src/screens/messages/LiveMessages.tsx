@@ -14,7 +14,7 @@ type MessageNotice = {
   messageId: string;
   senderName: string;
   senderAvatarUrl?: string | null;
-  type: 'TEXT' | 'POST_SHARE';
+  type: 'TEXT' | 'POST_SHARE' | 'PHOTO';
 };
 
 const REFRESH_WHEN_DISCONNECTED_MS = 15_000;
@@ -26,7 +26,7 @@ function isMessageNotice(value: unknown): value is MessageNotice {
   return typeof conversationId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)
     && typeof messageId === 'string' && messageId.length > 0
     && typeof senderName === 'string' && (senderAvatarUrl == null || typeof senderAvatarUrl === 'string')
-    && (type === 'TEXT' || type === 'POST_SHARE');
+    && (type === 'TEXT' || type === 'POST_SHARE' || type === 'PHOTO');
 }
 
 function threadPath(conversationId: string) {
@@ -132,7 +132,8 @@ export default function LiveMessages({ children }: PropsWithChildren) {
 
   const socket = connection?.token === token ? connection.socket : null;
   const live = useMemo(() => ({ socket, foreground }), [socket, foreground]);
-  const action = notice?.type === 'POST_SHARE' ? 'Shared a post with you' : 'Sent you a message';
+  const action = notice?.type === 'POST_SHARE' ? 'Shared a post with you'
+    : notice?.type === 'PHOTO' ? 'Sent you a photo' : 'Sent you a message';
   return (
     <LiveMessagesContext.Provider value={live}>
       {children}

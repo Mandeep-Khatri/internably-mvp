@@ -2,13 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, type ChatPhotoDraft } from '@/api/chat-photos';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import { useLiveMessages } from './LiveMessages';
 import { useChatTyping } from './useChatTyping';
+import ChatPhotoBubble from './ChatPhotoBubble';
 
 type ChatUser = {
   id?: string;
@@ -22,7 +24,7 @@ type ChatUser = {
 
 type ChatMessage = {
   id: string;
-  type?: 'TEXT' | 'POST_SHARE';
+  type?: 'TEXT' | 'POST_SHARE' | 'PHOTO';
   content: string;
   createdAt?: string;
   senderId?: string;
@@ -57,7 +59,19 @@ function readDate(value?: string) {
 export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const conversationId = typeof id === 'string' ? id : '';
+  return <ChatThread key={conversationId} conversationId={conversationId} />;
+}
+
+function ChatThread({ conversationId }: { conversationId: string }) {
   const [content, setContent] = useState('');
+  const [photo, setPhoto] = useState<ChatPhotoDraft>();
+  const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [pickerError, setPickerError] = useState('');
+  const [visiblePhotos, setVisiblePhotos] = useState<Set<string>>(() => new Set());
+  const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 2 }).current;
+  const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
+    setVisiblePhotos(new Set(viewableItems.filter(({ item }) => item.type === 'PHOTO').map(({ item }) => item.id)));
+  }).current;
   const focused = useIsFocused();
   const { foreground } = useLiveMessages();
   const visible = focused && foreground;
@@ -82,14 +96,14 @@ export default function ChatScreen() {
   });
 
   const sendMutation = useMutation({
-    mutationFn: async (text: string) => (await api.post<ChatMessage>(
-      '/conversations/' + conversationId + '/messages',
-      { content: text },
-    )).data,
-    onSuccess: (message, sentText) => {
-      setContent((draft) => draft.trim() === sentText ? '' : draft);
-      qc.setQueryData<ChatMessage[]>(queryKey, (current) => {
-        if (!current || current.some((entry) => entry.id === message.id)) return current;
+    mutationFn: async ({ text, attachment }: { text: string; attachment?: ChatPhotoDraft }) =>
+      attachment ? sendChatPhoto<ChatMessage>(conversationId, text, attachment)
+        : (await api.post<ChatMessage>('/conversations/' + conversationId + '/messages', { content: text })).data,
+    onSuccess: (message, { text, attachment }) => {
+      setContent((draft) => draft.trim() === text ? '' : draft);
+      if (attachment) setPhoto((draft) => draft === attachment ? undefined : draft);
+      qc.setQueryData<ChatMessage[]>(queryKey, (current = []) => {
+        if (current.some((entry) => entry.id === message.id)) return current;
         return [...current, message];
       });
       list.current?.scrollToOffset({ offset: 0, animated: true });
@@ -114,7 +128,29 @@ export default function ChatScreen() {
   const unavailable = !conversationId || me.isError || query.isError;
   const trimmed = content.trim();
   const composerReady = Boolean(conversationId && meId && query.data);
-  const canSend = composerReady && Boolean(trimmed) && !sendMutation.isPending;
+  const supportsPhotos = conversations.data?.some((item) => item.id === conversationId && item.photoMessagesEnabled) === true;
+  const canSend = composerReady && Boolean(trimmed || photo) && !pickingPhoto && !sendMutation.isPending;
+  const canPickPhoto = supportsPhotos && composerReady && !pickingPhoto && !sendMutation.isPending;
+  const sendError = sendMutation.isError
+    ? (sendMutation.variables?.attachment ? chatPhotoSendError(sendMutation.error) : 'Message wasn’t sent. Try again.')
+    : '';
+
+  async function pickPhoto() {
+    if (!canPickPhoto) return;
+    setPickingPhoto(true);
+    setPickerError('');
+    sendMutation.reset();
+    stopTyping();
+    Keyboard.dismiss();
+    try {
+      const selected = await chooseChatPhoto();
+      if (selected) setPhoto(selected);
+    } catch (error) {
+      setPickerError(error instanceof Error ? error.message : 'Couldn’t open the photo library.');
+    } finally {
+      setPickingPhoto(false);
+    }
+  }
 
   return (
     <ScreenContainer noPadding scroll={false}>
@@ -134,6 +170,8 @@ export default function ChatScreen() {
           data={newestFirst}
           inverted
           maintainVisibleContentPosition={ANCHOR}
+          viewabilityConfig={viewabilityConfig}
+          onViewableItemsChanged={onViewableItemsChanged}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
@@ -185,6 +223,11 @@ export default function ChatScreen() {
                             <Text style={styles.sharedPostContent}>This post may have been deleted.</Text>
                           </View>
                         )
+                      ) : item.type === 'PHOTO' ? (
+                        <>
+                          <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} />
+                          {!!item.content && <Text selectable style={[styles.body, styles.photoCaption]}>{item.content}</Text>}
+                        </>
                       ) : <Text selectable style={styles.body}>{item.content}</Text>}
                     </View>
                     {!!date && <Text style={styles.time}>{date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</Text>}
@@ -216,8 +259,35 @@ export default function ChatScreen() {
             {peerName ? peerName + ' is typing…' : 'Typing…'}
           </Text>
         )}
-        {sendMutation.isError && <Text accessibilityLiveRegion="polite" style={styles.sendError}>Message wasn’t sent. Try again.</Text>}
+        {!!(pickerError || sendError) && <Text accessibilityLiveRegion="polite" style={styles.sendError}>{pickerError || sendError}</Text>}
+        {!!photo && (
+          <View style={styles.attachment}>
+            <Image accessibilityLabel="Selected photo preview" source={{ uri: photo.uri }} resizeMode="contain" style={styles.attachmentImage} />
+            <Text style={styles.attachmentLabel}>{sendMutation.isPending ? 'Sending photo…' : 'Photo selected'}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Remove selected photo"
+              disabled={sendMutation.isPending || pickingPhoto}
+              onPress={() => { setPhoto(undefined); setPickerError(''); sendMutation.reset(); }}
+              style={styles.removePhoto}
+            >
+              <Feather name="x" size={20} color={colors.text} />
+            </Pressable>
+          </View>
+        )}
         <View style={styles.composer}>
+          {supportsPhotos && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Add photo"
+            accessibilityState={{ disabled: !canPickPhoto, busy: pickingPhoto }}
+            disabled={!canPickPhoto}
+            onPress={() => { void pickPhoto(); }}
+            style={({ pressed }) => [styles.addPhoto, !canPickPhoto && styles.sendDisabled, pressed && styles.sendPressed]}
+          >
+            {pickingPhoto ? <ActivityIndicator size="small" color={colors.primary} /> : (
+              <Feather name="plus" size={23} color={canPickPhoto ? colors.primary : colors.muted} />
+            )}
+          </Pressable>}
           <TextInput
             value={content}
             onChangeText={(text) => {
@@ -225,8 +295,8 @@ export default function ChatScreen() {
               updateTyping(Boolean(text.trim()));
             }}
             onBlur={stopTyping}
-            accessibilityLabel="Write a message"
-            placeholder="Write a message…"
+            accessibilityLabel={photo ? 'Write a photo caption' : 'Write a message'}
+            placeholder={photo ? 'Add a caption…' : 'Write a message…'}
             placeholderTextColor={colors.muted}
             editable={composerReady}
             style={styles.input}
@@ -235,13 +305,14 @@ export default function ChatScreen() {
           />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={sendMutation.isPending ? 'Sending message' : 'Send message'}
+            accessibilityLabel={sendMutation.isPending ? 'Sending message' : photo ? 'Send photo' : 'Send message'}
             accessibilityState={{ disabled: !canSend }}
             disabled={!canSend}
             onPress={() => {
               if (canSend) {
                 stopTyping();
-                sendMutation.mutate(trimmed);
+                setPickerError('');
+                sendMutation.mutate({ text: trimmed, attachment: photo });
               }
             }}
             style={({ pressed }) => [styles.send, !canSend && styles.sendDisabled, pressed && styles.sendPressed]}
@@ -286,6 +357,7 @@ const styles = StyleSheet.create({
   outgoingBubble: { backgroundColor: '#DDEFD8', borderTopRightRadius: 6 },
   shareBubble: { paddingHorizontal: 4, paddingVertical: 4 },
   body: { color: '#1F2420', fontSize: 15, lineHeight: 21 },
+  photoCaption: { marginTop: spacing.xs },
   time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginTop: 3, marginHorizontal: 3 },
   sharedPost: { padding: spacing.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
   sharedPostImage: { width: '100%', height: 106, borderRadius: 6, marginBottom: spacing.xs, backgroundColor: colors.background },
@@ -298,6 +370,11 @@ const styles = StyleSheet.create({
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },
   typing: { color: colors.muted, fontSize: 13, paddingHorizontal: spacing.md, paddingTop: spacing.xs },
   composer: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
+  attachment: { marginHorizontal: spacing.md, marginTop: spacing.xs, padding: spacing.xs, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.background, borderRadius: radius.sm },
+  attachmentImage: { width: 60, height: 56, borderRadius: radius.sm, backgroundColor: colors.card },
+  attachmentLabel: { flex: 1, color: colors.text, fontSize: 13 },
+  removePhoto: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  addPhoto: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: '#E5F1E2' },
   input: {
     flex: 1,
     minHeight: 42,

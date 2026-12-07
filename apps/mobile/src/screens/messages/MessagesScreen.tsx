@@ -96,7 +96,10 @@ export default function MessagesScreen() {
         keyboardShouldPersistTaps="handled"
         renderItem={({ item }) => {
           const name = conversationName(item, meId);
-          const lastMessage = item.messages?.[0]?.content ?? 'Start a conversation';
+          const latest = item.messages?.[0];
+          const lastMessage = latest?.type === 'PHOTO'
+            ? (latest.content ? `Photo · ${latest.content}` : 'Photo')
+            : latest?.content ?? 'Start a conversation';
           const date = formatDate(item.messages?.[0]?.createdAt || item.updatedAt);
           return (
             <Pressable

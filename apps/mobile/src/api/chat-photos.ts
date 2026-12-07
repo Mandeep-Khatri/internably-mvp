@@ -1,0 +1,53 @@
+import { isAxiosError } from 'axios';
+import * as ImagePicker from 'expo-image-picker';
+import { api } from './client';
+
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+
+export type ChatPhotoDraft = { uri: string; base64: string };
+type ChatPhotoResponse = { mimeType: 'image/jpeg' | 'image/png'; width: number; height: number; base64: string };
+
+export async function chooseChatPhoto(): Promise<ChatPhotoDraft | undefined> {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    quality: 0.7,
+    base64: true,
+    preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+  }).catch(() => { throw new Error('Couldn’t open the photo library. Check photo access and try again.'); });
+  if (result.canceled) return;
+  const asset = result.assets[0];
+  const base64 = asset?.base64;
+  if (!asset?.uri || !base64) throw new Error('Couldn’t read that photo. Choose another one.');
+  const size = Math.floor(base64.length * 3 / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
+  if (size > MAX_PHOTO_BYTES) throw new Error('That photo is too large. Choose a photo under 2 MB.');
+  if (!base64.startsWith('/9j/') && !base64.startsWith('iVBORw0KGgo')) {
+    throw new Error('Choose a JPEG or PNG photo.');
+  }
+  return { uri: asset.uri, base64 };
+}
+
+export async function sendChatPhoto<Message>(conversationId: string, content: string, photo: ChatPhotoDraft) {
+  return (await api.post<Message>(`/conversations/${encodeURIComponent(conversationId)}/photo-messages`, {
+    content,
+    imageBase64: photo.base64,
+  }, { timeout: 30_000 })).data;
+}
+
+export async function getChatPhoto(conversationId: string, messageId: string, signal: AbortSignal) {
+  const { data } = await api.get<ChatPhotoResponse>(
+    `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/photo`,
+    { signal },
+  );
+  if (data.mimeType !== 'image/jpeg' && data.mimeType !== 'image/png') throw new Error('Invalid chat photo');
+  return { uri: `data:${data.mimeType};base64,${data.base64}`, width: data.width, height: data.height };
+}
+
+export function chatPhotoSendError(error: unknown) {
+  const status = isAxiosError(error) ? error.response?.status : undefined;
+  if (status === 413) return 'That photo is too large. Choose a photo under 2 MB.';
+  if (status === 400) return 'This photo couldn’t be sent. Try a smaller JPEG or PNG.';
+  if (status === 401) return 'Sign back in before sending a photo.';
+  if (status === 403) return 'You can only send photos to accepted connections.';
+  if (status === 404) return 'Photo messages are unavailable in this chat.';
+  return 'Photo wasn’t sent. Your preview is still here; try again.';
+}

@@ -4,6 +4,7 @@ export type ConversationSummary = {
   id: string;
   updatedAt?: string;
   hasUnread?: boolean;
+  photoMessagesEnabled?: boolean;
   members?: Array<{
     user?: {
       id: string;
@@ -11,7 +12,7 @@ export type ConversationSummary = {
       profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
     };
   }>;
-  messages?: Array<{ content?: string | null; createdAt?: string }>;
+  messages?: Array<{ content?: string | null; createdAt?: string; type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' }>;
 };
 
 export const ResourcesApi = {

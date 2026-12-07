@@ -5,6 +5,7 @@ export type ConversationSummary = {
   updatedAt?: string;
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
+  chatActionsEnabled?: boolean;
   members?: Array<{
     user?: {
       id: string;
@@ -33,6 +34,10 @@ export const ResourcesApi = {
   unblockUser: async (userId: string) => (await api.delete(`/connections/block/${userId}`)).data,
   notifications: async () => (await api.get('/notifications')).data,
   conversations: async () => (await api.get<ConversationSummary[]>('/conversations')).data,
+  conversation: async (conversationId: string, signal?: AbortSignal) =>
+    (await api.get<ConversationSummary>(`/conversations/${encodeURIComponent(conversationId)}`, { signal })).data,
+  deleteChat: async (conversationId: string) =>
+    (await api.delete<{ ok: boolean; clearedAt: string }>(`/conversations/${encodeURIComponent(conversationId)}`)).data,
   markConversationRead: async (conversationId: string, messageId: string) =>
     (await api.post(`/conversations/${conversationId}/read`, { messageId })).data,
   createConversation: async (peerId: string) => (await api.post('/conversations', { peerId })).data,

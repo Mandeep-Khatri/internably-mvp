@@ -8,6 +8,7 @@ import { io, type Socket } from 'socket.io-client';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { useAuthStore } from '@/store/auth-store';
+import { clearChatCaches, isChatClearNotice } from './chat-history';
 
 type MessageNotice = {
   conversationId: string;
@@ -81,6 +82,11 @@ export default function LiveMessages({ children }: PropsWithChildren) {
     socket.on('connect', sync);
     socket.on('conversation:read', () => {
       if (active) void qc.invalidateQueries({ queryKey: ['conversations'] });
+    });
+    socket.on('conversation:cleared', (event: unknown) => {
+      if (!active || !isChatClearNotice(event)) return;
+      setNotice((current) => current?.conversationId === event.conversationId ? null : current);
+      void clearChatCaches(qc, event);
     });
     socket.on('message:received', (event: unknown) => {
       if (!active || !isMessageNotice(event) || received.has(event.messageId)) return;

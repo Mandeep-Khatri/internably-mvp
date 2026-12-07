@@ -2,15 +2,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, type ChatPhotoDraft } from '@/api/chat-photos';
 import { ResourcesApi } from '@/api/resources';
+import ReportModal from '../shared/ReportModal';
 import ScreenContainer from '../shared/ScreenContainer';
 import { useLiveMessages } from './LiveMessages';
 import { useChatTyping } from './useChatTyping';
 import ChatPhotoBubble from './ChatPhotoBubble';
+import { clearChatCaches } from './chat-history';
 
 type ChatUser = {
   id?: string;
@@ -39,6 +41,7 @@ type ChatMessage = {
 
 const AVATAR_SIZE = 30;
 const ANCHOR = { minIndexForVisible: 0, autoscrollToTopThreshold: 64 };
+const DESTRUCTIVE = '#B42318';
 
 function displayName(user?: ChatUser | null) {
   const first = user?.profile?.firstName?.trim() ?? '';
@@ -67,6 +70,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [photo, setPhoto] = useState<ChatPhotoDraft>();
   const [pickingPhoto, setPickingPhoto] = useState(false);
   const [pickerError, setPickerError] = useState('');
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(56);
+  const [reportTarget, setReportTarget] = useState<{ type: 'user'; id: string; label?: string } | null>(null);
   const [visiblePhotos, setVisiblePhotos] = useState<Set<string>>(() => new Set());
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 2 }).current;
   const onViewableItemsChanged = useRef(({ viewableItems }: { viewableItems: ViewToken<ChatMessage>[] }) => {
@@ -80,14 +86,20 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const qc = useQueryClient();
   const queryKey = ['messages', conversationId];
   const me = useQuery<{ id: string }>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
+  const meId = me.data?.id;
   const conversations = useQuery({ queryKey: ['conversations'], queryFn: ResourcesApi.conversations });
+  const conversation = useQuery({
+    queryKey: ['conversation', conversationId],
+    queryFn: ({ signal }) => ResourcesApi.conversation(conversationId, signal),
+    enabled: Boolean(conversationId && meId),
+    retry: false,
+  });
   const query = useQuery<ChatMessage[]>({
     queryKey,
-    queryFn: async () => (await api.get('/conversations/' + conversationId + '/messages')).data,
+    queryFn: async ({ signal }) => (await api.get('/conversations/' + conversationId + '/messages', { signal })).data,
     enabled: !!conversationId,
     refetchOnMount: 'always',
   });
-  const meId = me.data?.id;
   const { mutate: markRead } = useMutation({
     mutationFn: ({ threadId, messageId }: { threadId: string; messageId: string }) =>
       ResourcesApi.markConversationRead(threadId, messageId),
@@ -112,23 +124,45 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: () => ResourcesApi.deleteChat(conversationId),
+    onSuccess: async ({ clearedAt }) => {
+      await clearChatCaches(qc, { conversationId, clearedAt });
+      router.dismissTo('/(tabs)/messages');
+    },
+    onError: () => Alert.alert('Couldn’t confirm the deletion', 'Please try again.'),
+  });
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setOptionsOpen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [optionsOpen]);
+
   // The API is oldest-first. Offset zero of the inverted list is the latest message at the bottom.
   const newestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
   const latestIncoming = meId ? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.id : undefined;
   useEffect(() => {
     if (visible && conversationId && latestIncoming) markRead({ threadId: conversationId, messageId: latestIncoming });
   }, [conversationId, latestIncoming, markRead, visible]);
+  const summary = conversation.data ?? conversations.data?.find((item) => item.id === conversationId);
   const peer = meId
-    ? conversations.data?.find((item) => item.id === conversationId)?.members
+    ? summary?.members
         ?.find(({ user }) => user?.id && user.id !== meId)?.user
       ?? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.sender
     : undefined;
+  const peerId = peer?.id;
   const peerName = displayName(peer);
   const loading = !!conversationId && (me.isPending || query.isPending);
   const unavailable = !conversationId || me.isError || query.isError;
   const trimmed = content.trim();
-  const composerReady = Boolean(conversationId && meId && query.data);
-  const supportsPhotos = conversations.data?.some((item) => item.id === conversationId && item.photoMessagesEnabled) === true;
+  const composerReady = Boolean(conversationId && meId && query.data && !deleteMutation.isPending);
+  const supportsPhotos = summary?.photoMessagesEnabled === true;
+  const canDelete = summary?.chatActionsEnabled === true && !deleteMutation.isPending && !sendMutation.isPending && !pickingPhoto;
+  const showOptions = summary?.chatActionsEnabled === true || Boolean(peerId);
   const canSend = composerReady && Boolean(trimmed || photo) && !pickingPhoto && !sendMutation.isPending;
   const canPickPhoto = supportsPhotos && composerReady && !pickingPhoto && !sendMutation.isPending;
   const sendError = sendMutation.isError
@@ -152,14 +186,38 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     }
   }
 
+  function confirmDelete() {
+    setOptionsOpen(false);
+    Alert.alert(
+      'Delete this chat?',
+      'This removes the conversation and its history from your Messages. It won’t delete the other person’s copy.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete Chat', style: 'destructive', onPress: () => { stopTyping(); deleteMutation.mutate(); } },
+      ],
+    );
+  }
+
   return (
     <ScreenContainer noPadding scroll={false}>
-      <View style={styles.header}>
+      <View style={[styles.header, optionsOpen && styles.headerAboveOptions]} onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}>
         <Pressable style={styles.back} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Go back" hitSlop={6}>
           <Feather name="arrow-left" color={colors.text} size={22} />
         </Pressable>
         {!!peerName && <Avatar name={peerName} uri={peer?.profile?.avatarUrl} size={34} />}
         <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{peerName || 'Conversation'}</Text>
+        {showOptions && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Chat options"
+            accessibilityState={{ expanded: optionsOpen, disabled: deleteMutation.isPending }}
+            disabled={deleteMutation.isPending}
+            onPress={() => { Keyboard.dismiss(); setOptionsOpen((open) => !open); }}
+            style={styles.back}
+          >
+            {deleteMutation.isPending ? <ActivityIndicator color={colors.primary} /> : <Feather name="more-horizontal" color={colors.text} size={23} />}
+          </Pressable>
+        )}
       </View>
 
       {meId && newestFirst.length > 0 ? (
@@ -323,6 +381,26 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           </Pressable>
         </View>
       </View>
+      {showOptions && optionsOpen && (
+        <>
+          <Pressable accessible={false} style={styles.optionsBackdrop} onPress={() => setOptionsOpen(false)} />
+          <View style={[styles.optionsMenu, { top: headerHeight - 4 }]}>
+            {summary?.chatActionsEnabled === true && (
+              <Pressable accessibilityRole="button" disabled={!canDelete} accessibilityState={{ disabled: !canDelete }} onPress={confirmDelete} style={styles.optionsRow}>
+                <Feather name="trash-2" size={18} color={canDelete ? DESTRUCTIVE : colors.muted} />
+                <Text style={[styles.optionsLabel, canDelete ? styles.deleteLabel : styles.disabledLabel]}>Delete Chat</Text>
+              </Pressable>
+            )}
+            {!!peerId && (
+              <Pressable accessibilityRole="button" onPress={() => { setOptionsOpen(false); setReportTarget({ type: 'user', id: peerId, label: peerName }); }} style={styles.optionsRow}>
+                <Feather name="flag" size={18} color={colors.text} />
+                <Text style={styles.optionsLabel}>Report</Text>
+              </Pressable>
+            )}
+          </View>
+        </>
+      )}
+      <ReportModal visible={reportTarget !== null} target={reportTarget} onClose={() => setReportTarget(null)} />
     </ScreenContainer>
   );
 }
@@ -340,6 +418,17 @@ const styles = StyleSheet.create({
   },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { flex: 1, color: colors.text, fontSize: 17, lineHeight: 23, fontWeight: '700' },
+  headerAboveOptions: { zIndex: 3, elevation: 3 },
+  optionsBackdrop: { ...StyleSheet.absoluteFill, zIndex: 2, elevation: 2 },
+  optionsMenu: {
+    position: 'absolute', right: spacing.sm, zIndex: 4, minWidth: 170, padding: spacing.xs,
+    backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, borderRadius: radius.md,
+    elevation: 5, shadowColor: '#000000', shadowOpacity: 0.15, shadowOffset: { width: 0, height: 3 }, shadowRadius: 9,
+  },
+  optionsRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.sm },
+  optionsLabel: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  deleteLabel: { color: DESTRUCTIVE },
+  disabledLabel: { color: colors.muted },
   thread: { flex: 1, backgroundColor: colors.card },
   listContent: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   dayRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm, marginBottom: spacing.md },

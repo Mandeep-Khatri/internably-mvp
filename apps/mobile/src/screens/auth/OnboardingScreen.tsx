@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Feather } from '@expo/vector-icons';
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
-import { Button, Input, colors, spacing } from '@internably/ui/src';
+import { Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { useAuthStore } from '@/store/auth-store';
 import SplashScreen from '../splash/SplashScreen';
@@ -77,65 +78,112 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   });
 
   return (
-    <ScreenContainer>
-      <Text style={styles.title}>Complete your profile</Text>
-
-      <Input placeholder="Headline" value={headline} onChangeText={setHeadline} />
-      <Input placeholder="Bio" value={bio} onChangeText={setBio} multiline />
-      <Input placeholder="School" value={school} onChangeText={setSchool} />
-      <Input placeholder="Major" value={major} onChangeText={setMajor} />
-      <Input placeholder="Graduation year" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
-      <Input placeholder="City" value={city} onChangeText={setCity} />
-      <Input placeholder="Internship/Company" value={internshipCompany} onChangeText={setInternshipCompany} />
-
-      <View style={styles.switchRow}>
-        <Text style={styles.switchLabel}>Open to network</Text>
-        <Switch value={openToNetwork} onValueChange={setOpenToNetwork} trackColor={{ true: colors.primary }} />
+    <ScreenContainer noPadding>
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>Profile Setup</Text>
       </View>
-      <View style={styles.switchRow}>
-        <Text style={styles.switchLabel}>Open to internship</Text>
-        <Switch value={openToInternship} onValueChange={setOpenToInternship} trackColor={{ true: colors.primary }} />
+      <View style={styles.content}>
+        <View style={styles.intro}>
+          <Text accessibilityRole="header" style={styles.title}>Complete your profile</Text>
+          <Text style={styles.description}>Tell us a little about yourself and start connecting with your community.</Text>
+          <View style={styles.profileMark} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <Feather name="user" size={27} color={colors.primary} />
+          </View>
+        </View>
+
+        <View style={styles.fields}>
+          <SetupField label="Headline" placeholder="e.g. Computer Science Student" value={headline} onChangeText={setHeadline} />
+          <SetupField label="Bio" placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
+          <SetupField label="School" placeholder="Enter your university" value={school} onChangeText={setSchool} />
+          <SetupField label="Major" placeholder="Enter your major" value={major} onChangeText={setMajor} />
+          <SetupField label="Graduation year" placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
+          <SetupField label="City" placeholder="Enter your city" value={city} onChangeText={setCity} />
+          <SetupField label="Internship or company" optional placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
+        </View>
+
+        <View style={styles.preferences}>
+          <SetupPreference icon="users" label="Open to networking" description="Connect with other students" value={openToNetwork} onChange={setOpenToNetwork} />
+          <SetupPreference icon="briefcase" label="Open to internships" description="Discover career opportunities" value={openToInternship} onChange={setOpenToInternship} />
+        </View>
+
+        {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ disabled: mutation.isPending, busy: mutation.isPending }}
+          onPress={() => mutation.mutate()}
+          disabled={mutation.isPending}
+          style={({ pressed }) => [styles.button, (pressed || mutation.isPending) && styles.buttonDimmed]}
+        >
+          <Text style={styles.buttonText}>{mutation.isPending ? 'Saving…' : 'Complete Profile'}</Text>
+        </Pressable>
       </View>
-
-      {!!error && <Text style={styles.error}>{error}</Text>}
-
-      <Button
-        title={mutation.isPending ? 'Saving...' : 'Finish Onboarding'}
-        onPress={() => mutation.mutate()}
-        disabled={mutation.isPending}
-        style={styles.button}
-      />
     </ScreenContainer>
   );
 }
 
+function SetupField({ label, optional, multiline, ...props }: Omit<TextInputProps, 'style'> & { label: string; optional?: boolean }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.label}>{label}{optional && <Text style={styles.optional}> (optional)</Text>}</Text>
+      <TextInput
+        {...props}
+        accessibilityLabel={optional ? label + ', optional' : label}
+        multiline={multiline}
+        placeholderTextColor={colors.muted}
+        style={[styles.input, multiline && styles.multiline]}
+      />
+    </View>
+  );
+}
+
+function SetupPreference({ icon, label, description, value, onChange }: {
+  icon: 'users' | 'briefcase';
+  label: string;
+  description: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <View style={styles.switchRow}>
+      <Feather name={icon} color={colors.primary} size={21} />
+      <View style={styles.switchCopy}>
+        <Text style={styles.switchLabel}>{label}</Text>
+        <Text style={styles.switchDescription}>{description}</Text>
+      </View>
+      <Switch accessibilityLabel={label} value={value} onValueChange={onChange} trackColor={{ true: colors.primary }} />
+    </View>
+  );
+}
+
+const fontFamily = Platform.select({ ios: 'System', android: 'sans-serif', default: 'system-ui' });
+
 const styles = StyleSheet.create({
-  title: {
-    color: colors.text,
-    fontSize: 42,
-    lineHeight: 46,
-    fontWeight: '900',
-    marginBottom: spacing.md,
-  },
+  header: { alignItems: 'center', paddingHorizontal: spacing.lg, paddingVertical: 15, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  headerTitle: { fontFamily, fontWeight: '600', fontSize: 16, lineHeight: 22, color: colors.text },
+  content: { alignSelf: 'center', width: '100%', maxWidth: 520, paddingHorizontal: spacing.lg, paddingTop: spacing.xl, paddingBottom: spacing.xl },
+  intro: { marginBottom: spacing.lg },
+  title: { fontFamily, fontSize: 30, lineHeight: 36, fontWeight: '700', letterSpacing: -0.8, color: colors.text },
+  description: { fontFamily, fontSize: 15, lineHeight: 22, color: colors.muted, marginTop: spacing.xs },
+  profileMark: { alignSelf: 'center', width: 60, height: 60, marginTop: spacing.lg, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, borderRadius: radius.pill },
+  fields: { gap: 12 },
+  field: { gap: 5 },
+  label: { fontFamily, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.text },
+  optional: { fontWeight: '400', color: colors.muted },
+  input: { fontFamily, fontSize: 16, lineHeight: 22, color: colors.text, minHeight: 48, paddingHorizontal: spacing.md, paddingVertical: 10, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
+  multiline: { minHeight: 70, textAlignVertical: 'top' },
+  preferences: { marginTop: spacing.xl, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   switchRow: {
-    marginTop: spacing.sm,
-    paddingVertical: 8,
+    gap: spacing.md,
+    minHeight: 56,
+    paddingVertical: spacing.xs,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
   },
-  switchLabel: {
-    color: colors.text,
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
-  },
-  button: {
-    marginTop: spacing.lg,
-  },
-  error: {
-    color: '#B42318',
-    marginTop: 8,
-    fontWeight: '600',
-  },
+  switchCopy: { flex: 1 },
+  switchLabel: { fontFamily, fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.text },
+  switchDescription: { fontFamily, fontSize: 13, lineHeight: 18, color: colors.muted },
+  button: { marginTop: spacing.lg, minHeight: 52, padding: spacing.sm, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  buttonDimmed: { opacity: 0.68 },
+  buttonText: { fontFamily, fontSize: 19, lineHeight: 25, fontWeight: '700', color: colors.surface },
+  error: { fontFamily, fontSize: 14, lineHeight: 20, color: '#B42318', marginTop: spacing.sm, fontWeight: '600' },
 });

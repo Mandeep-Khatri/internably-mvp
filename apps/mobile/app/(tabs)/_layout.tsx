@@ -1,4 +1,4 @@
-import { Tabs } from 'expo-router';
+import { Redirect, Tabs } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { TabBar } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary } from '@/api/resources';
@@ -15,6 +15,7 @@ export default function TabLayout() {
     select: countUnread,
     enabled: signedIn,
   });
+  if (!signedIn) return <Redirect href="/(auth)/sign-in" />;
   return (
     <Tabs
       screenOptions={{

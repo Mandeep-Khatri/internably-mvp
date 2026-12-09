@@ -23,9 +23,11 @@ describe('AuthService', () => {
       deleteMany: jest.fn(),
     },
     refreshToken: {
+      findMany: jest.fn(),
       create: jest.fn(),
       updateMany: jest.fn(),
     },
+    pushDevice: { updateMany: jest.fn() },
     $transaction: jest.fn(),
   };
   const jwtService = { signAsync: jest.fn(), verifyAsync: jest.fn() };
@@ -48,6 +50,34 @@ describe('AuthService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('moves a device to the new session when rotating a refresh token', async () => {
+    const refresh = 'old-refresh-token';
+    prisma.refreshToken.findMany.mockResolvedValueOnce([{ id: 'old-session', tokenHash: await bcrypt.hash(refresh, 4) }]);
+    jwtService.verifyAsync.mockResolvedValueOnce({ sub: 'viewer', email: 'viewer@example.edu', role: 'USER', sid: 'old-session' });
+    jwtService.verifyAsync.mockResolvedValueOnce({ exp: Math.floor(Date.now() / 1000) + 3600 });
+    jwtService.signAsync.mockResolvedValueOnce('new-access-token').mockResolvedValueOnce('new-refresh-token');
+    prisma.$transaction.mockImplementationOnce(async (callback) => callback(prisma));
+
+    await expect(service.refresh(refresh)).resolves.toEqual({ accessToken: 'new-access-token', refreshToken: 'new-refresh-token' });
+    const newSessionId = jwtService.signAsync.mock.calls[0][0].sid;
+    expect(newSessionId).toEqual(expect.any(String));
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { id: 'old-session', revokedAt: null }, data: { revokedAt: expect.any(Date) },
+    });
+    expect(prisma.refreshToken.create).toHaveBeenCalledWith({ data: expect.objectContaining({ id: newSessionId, userId: 'viewer' }) });
+    expect(prisma.pushDevice.updateMany).toHaveBeenCalledWith({
+      where: { sessionId: 'old-session', userId: 'viewer' }, data: { sessionId: newSessionId },
+    });
+  });
+
+  it('revokes just the active device session at sign-out even if its access token was refreshed', async () => {
+    await expect(service.logout('viewer', 'old-refresh-token', 'current-session')).resolves.toEqual({ success: true });
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { id: 'current-session', userId: 'viewer', revokedAt: null }, data: { revokedAt: expect.any(Date) },
+    });
+    expect(prisma.refreshToken.findMany).not.toHaveBeenCalled();
   });
 
   it('rejects a non-.edu email before creating an account', async () => {

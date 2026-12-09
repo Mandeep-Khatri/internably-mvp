@@ -24,9 +24,9 @@ export class NotificationsController {
     return this.notificationsService.readAll(user.sub);
   }
 
-  @Post('push-token')
-  registerPushToken(@CurrentUser() user: { sub: string }, @Body() dto: RegisterPushTokenDto) {
-    return this.notificationsService.registerPushToken(user.sub, dto.token, dto.platform);
+  @Post(['push-device', 'push-token'])
+  registerPushToken(@CurrentUser() user: { sub: string; sid?: string }, @Body() dto: RegisterPushTokenDto) {
+    return this.notificationsService.registerPushToken(user.sub, user.sid, dto.token, dto.platform);
   }
 
   @Delete('push-token')

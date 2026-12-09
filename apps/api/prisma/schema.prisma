@@ -178,6 +178,7 @@ model RefreshToken {
   revokedAt   DateTime?
 
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pushDevices PushDevice[]
 
   @@index([userId])
 }
@@ -381,6 +382,7 @@ model Message {
   sharedPostId   String?
   createdAt      DateTime     @default(now())
   readAt         DateTime?
+  editedAt       DateTime?
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
@@ -420,6 +422,7 @@ model Notification {
 model PushDevice {
   id             String   @id @default(cuid())
   userId         String
+  sessionId      String?
   token          String   @unique
   platform       String?
   createdAt      DateTime @default(now())
@@ -427,8 +430,10 @@ model PushDevice {
   lastSeenAt     DateTime @default(now())
 
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session        RefreshToken? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([sessionId])
 }
 
 model Report {

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -9,6 +9,7 @@ type NotificationDetails = {
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
   constructor(private readonly prisma: PrismaService) {}
 
   list(userId: string) {
@@ -41,19 +42,29 @@ export class NotificationsService {
     });
   }
 
-  registerPushToken(userId: string, token: string, platform?: string) {
+  async registerPushToken(userId: string, sessionId: string | undefined, token: string, platform?: string) {
+    if (!sessionId) throw new UnauthorizedException('Refresh your session to enable push notifications');
+    const session = await this.prisma.refreshToken.findFirst({
+      where: { id: sessionId, userId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (!session) throw new UnauthorizedException('Refresh your session to enable push notifications');
+
     return this.prisma.pushDevice.upsert({
       where: { token },
       update: {
         userId,
+        sessionId,
         platform,
         lastSeenAt: new Date(),
       },
       create: {
         userId,
+        sessionId,
         token,
         platform,
       },
+      select: { id: true },
     });
   }
 
@@ -125,23 +136,26 @@ export class NotificationsService {
     if (userIds.length === 0) return;
     const provider = (process.env.PUSH_PROVIDER || 'mock').toLowerCase();
     const devices = await this.prisma.pushDevice.findMany({
-      where: { userId: { in: userIds } },
-      select: { token: true },
+      where: {
+        userId: { in: userIds },
+        session: { is: { revokedAt: null, expiresAt: { gt: new Date() } } },
+      },
+      select: { token: true, userId: true },
     });
-    const tokens = devices.map((d) => d.token);
-    if (tokens.length === 0) return;
+    if (devices.length === 0) return;
 
     if (provider !== 'expo') {
-      console.log(`[Push:${provider}]`, { tokensCount: tokens.length, title, body, data });
+      this.logger.debug(`Push delivery disabled for ${devices.length} device(s)`);
       return;
     }
 
-    const messages = tokens.map((to) => ({
-      to,
+    const privateMessage = data?.kind === 'message';
+    const messages = devices.map(({ token, userId }) => ({
+      to: token,
       sound: 'default',
-      title,
-      body,
-      data: data ?? {},
+      title: privateMessage ? 'Internably' : title,
+      body: privateMessage ? 'You have a new message.' : body,
+      data: { ...data, recipientId: userId },
     }));
 
     const headers: Record<string, string> = {
@@ -160,11 +174,14 @@ export class NotificationsService {
         body: JSON.stringify(messages),
       });
       if (!response.ok) {
-        const text = await response.text();
-        console.error('[Push:expo] failed', response.status, text);
+        this.logger.warn(`Expo push delivery returned HTTP ${response.status}`);
+        return;
       }
-    } catch (error) {
-      console.error('[Push:expo] error', error);
+      const { data: tickets } = await response.json() as { data?: Array<{ status: string }> };
+      const rejected = Array.isArray(tickets) ? tickets.filter((ticket) => ticket.status === 'error').length : 0;
+      if (rejected) this.logger.warn(`Expo rejected ${rejected} push notification(s)`);
+    } catch {
+      this.logger.warn('Could not reach the Expo push service');
     }
   }
 }

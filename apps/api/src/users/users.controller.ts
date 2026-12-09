@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseBoolPipe, Patch, Query, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UsersService } from './users.service';
@@ -35,6 +35,15 @@ export class UsersController {
   @Get('suggestions')
   suggestions(@CurrentUser() user: { sub: string }) {
     return this.usersService.suggestions(user.sub);
+  }
+
+  @Get(':id/peers')
+  peers(
+    @CurrentUser() user: { sub: string },
+    @Param('id') id: string,
+    @Query('mutual', new DefaultValuePipe(false), ParseBoolPipe) mutual: boolean,
+  ) {
+    return this.usersService.profilePeers(user.sub, id, mutual);
   }
 
   @Get(':id')

@@ -20,6 +20,7 @@ const EMAIL_CODE_MAX_ATTEMPTS = 5;
 const APPLE_SIGNUP_TTL_MS = 30 * 60_000;
 const appleUserSelect = { id: true, email: true, role: true, isVerified: true, isApproved: true } as const;
 type AppleUser = Prisma.UserGetPayload<{ select: typeof appleUserSelect }>;
+type SessionUser = { id: string; email: string; role: 'USER' | 'ADMIN' | 'MODERATOR' };
 
 type GoogleTokenInfo = {
   sub?: string;
@@ -43,8 +44,8 @@ export class AuthService {
   private readonly studentOnlyMessage =
     'Internably is currently available only for students with a valid .edu email address.';
 
-  private async signTokens(user: { id: string; email: string; role: 'USER' | 'ADMIN' | 'MODERATOR' }) {
-    const payload = { sub: user.id, email: user.email, role: user.role };
+  private async signTokens(user: SessionUser, sessionId: string) {
+    const payload = { sid: sessionId, sub: user.id, email: user.email, role: user.role };
     const accessToken = await this.jwtService.signAsync(payload, {
       secret: process.env.JWT_ACCESS_SECRET || 'change_me_access',
       expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
@@ -78,22 +79,26 @@ export class AuthService {
     return this.fallbackRefreshExpiry();
   }
 
-  private async createRefreshSession(userId: string, refreshToken: string) {
-    const tokenHash = await bcrypt.hash(refreshToken, 10);
-    const expiresAt = await this.refreshTokenExpiresAt(refreshToken);
-    return this.prisma.refreshToken.create({
-      data: {
-        userId,
-        tokenHash,
-        expiresAt,
-      },
-    });
+  private async refreshSessionData(userId: string, id: string, refreshToken: string) {
+    return {
+      id, userId,
+      tokenHash: await bcrypt.hash(refreshToken, 10),
+      expiresAt: await this.refreshTokenExpiresAt(refreshToken),
+    };
   }
 
-  private async findMatchingActiveRefreshSession(userId: string, refreshToken: string) {
+  private async startSession(user: SessionUser) {
+    const id = crypto.randomUUID();
+    const tokens = await this.signTokens(user, id);
+    await this.prisma.refreshToken.create({ data: await this.refreshSessionData(user.id, id, tokens.refreshToken) });
+    return tokens;
+  }
+
+  private async findMatchingActiveRefreshSession(userId: string, refreshToken: string, sessionId?: string) {
     const sessions = await this.prisma.refreshToken.findMany({
       where: {
         userId,
+        ...(sessionId && { id: sessionId }),
         revokedAt: null,
         expiresAt: { gt: new Date() },
       },
@@ -106,10 +111,11 @@ export class AuthService {
     return null;
   }
 
-  private async detectRefreshTokenReuse(userId: string, refreshToken: string) {
+  private async detectRefreshTokenReuse(userId: string, refreshToken: string, sessionId?: string) {
     const revokedSessions = await this.prisma.refreshToken.findMany({
       where: {
         userId,
+        ...(sessionId && { id: sessionId }),
         revokedAt: { not: null },
       },
       orderBy: { revokedAt: 'desc' },
@@ -456,8 +462,7 @@ export class AuthService {
     }
     if (!user.isApproved) throw new UnauthorizedException('Application not approved yet');
 
-    const tokens = await this.signTokens({ id: user.id, email: user.email, role: user.role });
-    await this.createRefreshSession(user.id, tokens.refreshToken);
+    const tokens = await this.startSession(user);
 
     return { user, ...tokens };
   }
@@ -478,8 +483,7 @@ export class AuthService {
 
   private async finishAppleLogin(user: AppleUser) {
     this.requireAppleEligible(user);
-    const tokens = await this.signTokens(user);
-    await this.createRefreshSession(user.id, tokens.refreshToken);
+    const tokens = await this.startSession(user);
     return { status: 'signedIn' as const, ...tokens };
   }
 
@@ -876,38 +880,35 @@ export class AuthService {
       user.isApproved = true;
     }
 
-    const tokens = await this.signTokens({ id: user.id, email: user.email, role: user.role });
-    await this.createRefreshSession(user.id, tokens.refreshToken);
+    const tokens = await this.startSession(user);
 
     return { user, ...tokens };
   }
 
   async refresh(refreshToken: string) {
     try {
-      const payload = await this.jwtService.verifyAsync<{ sub: string; email: string; role: 'USER' | 'ADMIN' | 'MODERATOR' }>(
+      const payload = await this.jwtService.verifyAsync<{ sub: string; email: string; role: SessionUser['role']; sid?: string }>(
         refreshToken,
         { secret: this.getRefreshSecret() },
       );
 
-      const match = await this.findMatchingActiveRefreshSession(payload.sub, refreshToken);
+      const match = await this.findMatchingActiveRefreshSession(payload.sub, refreshToken, payload.sid);
       if (!match) {
-        await this.detectRefreshTokenReuse(payload.sub, refreshToken);
+        await this.detectRefreshTokenReuse(payload.sub, refreshToken, payload.sid);
         throw new UnauthorizedException('Invalid refresh token');
       }
-      const tokens = await this.signTokens({ id: payload.sub, email: payload.email, role: payload.role });
-      await this.prisma.$transaction([
-        this.prisma.refreshToken.update({
-          where: { id: match.id },
+      const id = crypto.randomUUID();
+      const tokens = await this.signTokens({ id: payload.sub, email: payload.email, role: payload.role }, id);
+      const session = await this.refreshSessionData(payload.sub, id, tokens.refreshToken);
+      await this.prisma.$transaction(async (tx) => {
+        const { count } = await tx.refreshToken.updateMany({
+          where: { id: match.id, revokedAt: null },
           data: { revokedAt: new Date() },
-        }),
-        this.prisma.refreshToken.create({
-          data: {
-            userId: payload.sub,
-            tokenHash: await bcrypt.hash(tokens.refreshToken, 10),
-            expiresAt: await this.refreshTokenExpiresAt(tokens.refreshToken),
-          },
-        }),
-      ]);
+        });
+        if (!count) throw new UnauthorizedException('Invalid refresh token');
+        await tx.refreshToken.create({ data: session });
+        await tx.pushDevice.updateMany({ where: { sessionId: match.id, userId: payload.sub }, data: { sessionId: id } });
+      });
       return tokens;
     } catch (error) {
       if (error instanceof UnauthorizedException) throw error;
@@ -915,7 +916,11 @@ export class AuthService {
     }
   }
 
-  async logout(userId: string, refreshToken: string) {
+  async logout(userId: string, refreshToken: string, sessionId?: string) {
+    if (sessionId) {
+      await this.prisma.refreshToken.updateMany({ where: { id: sessionId, userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      return { success: true };
+    }
     const sessions = await this.prisma.refreshToken.findMany({ where: { userId, revokedAt: null } });
     for (const session of sessions) {
       const match = await bcrypt.compare(refreshToken, session.tokenHash);

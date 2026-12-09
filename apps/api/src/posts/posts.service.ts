@@ -1,8 +1,21 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { NotificationType } from '@prisma/client';
+import { NotificationType, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CreateCommentDto, CreatePostDto, UpdatePostDto } from './dto/posts.dto';
+
+const postAuthorSelect = {
+  id: true,
+  username: true,
+  profile: {
+    select: {
+      firstName: true,
+      lastName: true,
+      headline: true,
+      avatarUrl: true,
+    },
+  },
+} satisfies Prisma.UserSelect;
 
 @Injectable()
 export class PostsService {
@@ -12,26 +25,19 @@ export class PostsService {
   ) {}
 
   async feed(userId: string) {
-    const connections = await this.prisma.connection.findMany({
-      where: { OR: [{ userAId: userId }, { userBId: userId }] },
-    });
-    const connectedIds = new Set<string>([userId]);
-    for (const connection of connections) {
-      connectedIds.add(connection.userAId === userId ? connection.userBId : connection.userAId);
-    }
-
-    const memberships = await this.prisma.groupMember.findMany({ where: { userId }, select: { groupId: true } });
-    const groupIds = memberships.map((m) => m.groupId);
-
     const posts = await this.prisma.post.findMany({
       where: {
+        author: {
+          blocksInitiated: { none: { blockedId: userId } },
+          blocksReceived: { none: { blockerId: userId } },
+        },
         OR: [
-          { authorId: { in: [...connectedIds] } },
-          { groupId: { in: groupIds } },
+          { groupId: null },
+          { group: { members: { some: { userId } } } },
         ],
       },
       include: {
-        author: { include: { profile: true } },
+        author: { select: postAuthorSelect },
         group: true,
         _count: { select: { likes: true, comments: true } },
         likes: { where: { userId }, select: { userId: true } },
@@ -51,7 +57,7 @@ export class PostsService {
         groupId: dto.groupId,
       },
       include: {
-        author: { include: { profile: true } },
+        author: { select: postAuthorSelect },
         group: true,
       },
     });
@@ -61,7 +67,7 @@ export class PostsService {
     const post = await this.prisma.post.findUnique({
       where: { id },
       include: {
-        author: { include: { profile: true } },
+        author: { select: postAuthorSelect },
         _count: { select: { likes: true, comments: true } },
         likes: { where: { userId }, select: { userId: true } },
       },
@@ -131,7 +137,7 @@ export class PostsService {
         authorId: userId,
         content: dto.content,
       },
-      include: { author: { include: { profile: true } } },
+      include: { author: { select: postAuthorSelect } },
     });
     if (post.authorId !== userId) {
       await this.notificationsService.create(
@@ -149,7 +155,7 @@ export class PostsService {
   comments(postId: string) {
     return this.prisma.comment.findMany({
       where: { postId },
-      include: { author: { include: { profile: true } } },
+      include: { author: { select: postAuthorSelect } },
       orderBy: { createdAt: 'asc' },
     });
   }

@@ -4,6 +4,33 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AppleAuthService } from '../auth/apple-auth.service';
 import { UpdateMeDto } from './dto/users.dto';
 
+function connectedTo(userId: string): Prisma.UserWhereInput {
+  return {
+    OR: [
+      { connectionsA: { some: { userBId: userId } } },
+      { connectionsB: { some: { userAId: userId } } },
+    ],
+  };
+}
+
+function unblockedWith(userId: string): Prisma.UserWhereInput {
+  return {
+    blocksInitiated: { none: { blockedId: userId } },
+    blocksReceived: { none: { blockerId: userId } },
+  };
+}
+
+function visiblePeersOf(requesterId: string, id: string, mutual: boolean): Prisma.UserWhereInput {
+  const viewerConnection = connectedTo(requesterId);
+  const visibility = mutual ? viewerConnection : {
+    OR: [{ id: requesterId }, viewerConnection, { profile: { is: { openToNetwork: true } } }],
+  };
+  return {
+    ...unblockedWith(requesterId),
+    AND: [connectedTo(id), unblockedWith(id), visibility],
+  };
+}
+
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
@@ -245,9 +272,11 @@ export class UsersService {
   }
 
   async profileById(requesterId: string, id: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      include: {
+    const user = await this.prisma.user.findFirst({
+      where: { id, ...unblockedWith(requesterId) },
+      select: {
+        id: true,
+        username: true,
         profile: { include: { school: true, company: true, interests: { include: { interest: true } } } },
       },
     });
@@ -256,33 +285,41 @@ export class UsersService {
       throw new NotFoundException('User not found');
     }
 
-    const connections = await this.prisma.connection.findMany({
-      where: { OR: [{ userAId: id }, { userBId: id }] },
-      select: { userAId: true, userBId: true },
-    });
-    const peerIds = new Set<string>();
-    for (const edge of connections) {
-      peerIds.add(edge.userAId === id ? edge.userBId : edge.userAId);
-    }
-
-    const myConnections = await this.prisma.connection.findMany({
-      where: { OR: [{ userAId: requesterId }, { userBId: requesterId }] },
-      select: { userAId: true, userBId: true },
-    });
-    const myPeerIds = new Set<string>();
-    for (const edge of myConnections) {
-      myPeerIds.add(edge.userAId === requesterId ? edge.userBId : edge.userAId);
-    }
-
-    let mutualConnectionsCount = 0;
-    for (const peerId of peerIds) {
-      if (myPeerIds.has(peerId)) mutualConnectionsCount += 1;
-    }
+    const [connectionsCount, mutualConnectionsCount] = await Promise.all([
+      this.prisma.user.count({ where: visiblePeersOf(requesterId, id, false) }),
+      this.prisma.user.count({ where: visiblePeersOf(requesterId, id, true) }),
+    ]);
 
     return {
       ...user,
-      connectionsCount: peerIds.size,
+      connectionsCount,
       mutualConnectionsCount,
+      peerListsEnabled: true,
     };
+  }
+
+  async profilePeers(requesterId: string, id: string, mutual: boolean) {
+    const requiresConnection = !mutual && requesterId !== id;
+    return this.prisma.$transaction(async (tx) => {
+      const profile = await tx.user.findFirst({
+        where: {
+          id,
+          ...unblockedWith(requesterId),
+          ...(requiresConnection && connectedTo(requesterId)),
+        },
+        select: { id: true },
+      });
+      if (!profile) throw new NotFoundException('Peer list unavailable');
+
+      return tx.user.findMany({
+        where: visiblePeersOf(requesterId, id, mutual),
+        select: {
+          id: true,
+          username: true,
+          profile: { select: { firstName: true, lastName: true, headline: true, avatarUrl: true } },
+        },
+        orderBy: { username: 'asc' },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 }

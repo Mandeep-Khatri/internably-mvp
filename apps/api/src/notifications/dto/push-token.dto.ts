@@ -1,18 +1,23 @@
-import { IsOptional, IsString, MinLength } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+
+const EXPO_TOKEN = /^(?:ExpoPushToken|ExponentPushToken)\[[A-Za-z0-9_-]+\]$/;
 
 export class RegisterPushTokenDto {
   @IsString()
-  @MinLength(10)
+  @MaxLength(512)
+  @Matches(EXPO_TOKEN)
   token!: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(32)
   platform?: string;
 }
 
 export class RemovePushTokenDto {
   @IsString()
-  @MinLength(10)
+  @MaxLength(512)
+  @Matches(EXPO_TOKEN)
   token!: string;
 }
 

@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MessagesGateway } from './messages.gateway';
@@ -25,12 +26,14 @@ describe('MessagesService', () => {
       findMany: jest.fn(),
       findFirst: jest.fn(),
       groupBy: jest.fn(),
+      update: jest.fn(),
+      delete: jest.fn(),
     },
     messagePhoto: { findFirst: jest.fn() },
     post: { findUnique: jest.fn() },
   };
   const notifications = { createMany: jest.fn() };
-  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn(), emitHistoryCleared: jest.fn() };
+  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn(), emitHistoryCleared: jest.fn(), emitMessageChanged: jest.fn() };
 
   let service: MessagesService;
 
@@ -44,6 +47,62 @@ describe('MessagesService', () => {
       gateway as unknown as MessagesGateway,
       new MessageAccessService(prisma as unknown as PrismaService),
     );
+  });
+
+  it('edits the sender’s own visible text, preserves its send timestamp, and updates both clients', async () => {
+    const cutoff = new Date('2026-12-07T12:00:00Z');
+    const members = [{ userId: 'viewer' }, { userId: 'peer' }];
+    const edited = { id: 'message', content: 'New text', editedAt: new Date() };
+    prisma.conversationMember.findUnique.mockResolvedValueOnce({ historyClearedAt: cutoff });
+    prisma.conversation.findUnique.mockResolvedValueOnce({ members });
+    prisma.connection.findUnique.mockResolvedValueOnce({ id: 'connection' });
+    prisma.block.findFirst.mockResolvedValueOnce(null);
+    prisma.message.update.mockResolvedValueOnce(edited);
+
+    await expect(service.editMessage('viewer', 'thread', 'message', { content: ' New text ' })).resolves.toEqual(edited);
+    expect(prisma.message.update).toHaveBeenCalledWith({
+      where: { id: 'message', conversationId: 'thread', senderId: 'viewer', type: 'TEXT', createdAt: { gt: cutoff } },
+      data: { content: 'New text', editedAt: expect.any(Date) },
+      select: { id: true, content: true, editedAt: true },
+    });
+    expect(gateway.emitMessageChanged).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
+    expect(notifications.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a blank edit or an edit after a participant blocks the sender', async () => {
+    await expect(service.editMessage('viewer', 'thread', 'message', { content: '  ' })).rejects.toBeInstanceOf(BadRequestException);
+
+    prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
+    prisma.connection.findUnique.mockResolvedValueOnce({ id: 'connection' });
+    prisma.block.findFirst.mockResolvedValueOnce({ id: 'block' });
+    await expect(service.editMessage('viewer', 'thread', 'message', { content: 'Edited' })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.message.update).not.toHaveBeenCalled();
+    expect(gateway.emitMessageChanged).not.toHaveBeenCalled();
+  });
+
+  it('deletes an owned message from the thread for both participants, even if they disconnected', async () => {
+    const members = [{ userId: 'viewer' }, { userId: 'peer' }];
+    prisma.message.delete.mockResolvedValueOnce({ conversation: { members } });
+
+    await expect(service.deleteMessage('viewer', 'thread', 'message')).resolves.toEqual({ ok: true });
+    expect(prisma.message.delete).toHaveBeenCalledWith({
+      where: { id: 'message', conversationId: 'thread', senderId: 'viewer' },
+      select: { conversation: { select: { members: { select: { userId: true } } } } },
+    });
+    expect(prisma.connection.findUnique).not.toHaveBeenCalled();
+    expect(gateway.emitMessageChanged).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
+  });
+
+  it('rejects deletion for nonmembers and for a message outside the sender’s scope', async () => {
+    prisma.conversationMember.findUnique.mockResolvedValueOnce(null);
+    await expect(service.deleteMessage('outsider', 'thread', 'message')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.message.delete).not.toHaveBeenCalled();
+
+    prisma.message.delete.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('Record not found', {
+      code: 'P2025', clientVersion: '5.22.0',
+    }));
+    await expect(service.deleteMessage('viewer', 'thread', 'other-message')).rejects.toBeInstanceOf(NotFoundException);
+    expect(gateway.emitMessageChanged).not.toHaveBeenCalled();
   });
 
   it('removes a cleared conversation from the inbox until a newer message arrives, without reviving old unread state', async () => {

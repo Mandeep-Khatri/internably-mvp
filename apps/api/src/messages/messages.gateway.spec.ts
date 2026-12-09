@@ -72,6 +72,14 @@ describe('MessagesGateway', () => {
     expect(emit).toHaveBeenCalledWith('conversation:read', { conversationId: 'thread-1' });
   });
 
+  it('refreshes a changed message only for participants and sends no message content', () => {
+    gateway.emitMessageChanged([], 'thread-1');
+    gateway.emitMessageChanged(['alice', 'bob'], 'thread-1');
+    expect(to).toHaveBeenCalledTimes(1);
+    expect(to).toHaveBeenCalledWith(['user:alice', 'user:bob']);
+    expect(emit).toHaveBeenCalledWith('message:changed', { conversationId: 'thread-1' });
+  });
+
   function signedInSocket() {
     return { connected: true, data: { userId: 'alice', expiresAt: Date.now() + 10_000 } } as Socket;
   }

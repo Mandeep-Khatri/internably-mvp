@@ -4,10 +4,10 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { MessageType, NotificationType } from '@prisma/client';
+import { MessageType, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
+import { EditMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
 import { decodeChatPhoto } from './chat-photo';
 import { MessagesGateway } from './messages.gateway';
 import { MessageAccessService } from './message-access.service';
@@ -21,6 +21,13 @@ const chatUser = {
 } as const;
 const participant = { userId: true, user: chatUser } as const;
 const membershipSummary = { conversationId: true, userId: true, joinedAt: true, lastReadAt: true } as const;
+
+function handleMissingMessage(error: unknown): never {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+    throw new NotFoundException('Message not found');
+  }
+  throw error;
+}
 
 @Injectable()
 export class MessagesService {
@@ -72,6 +79,7 @@ export class MessagesService {
           ({ conversationId, userId, joinedAt, lastReadAt, user })),
         photoMessagesEnabled: true,
         chatActionsEnabled: true,
+        messageActionsEnabled: true,
         hasUnread: !!latest
           && (!ownMembership?.historyClearedAt || latest > ownMembership.historyClearedAt)
           && (!ownMembership?.lastReadAt || latest > ownMembership.lastReadAt),
@@ -91,6 +99,7 @@ export class MessagesService {
       members: conversation.members.map(({ userId, user }) => ({ userId, user })),
       photoMessagesEnabled: true,
       chatActionsEnabled: true,
+      messageActionsEnabled: true,
       ...(peer && { peerLastReadAt: peer.lastReadAt }),
     };
   }
@@ -198,6 +207,31 @@ export class MessagesService {
       const recipients = peers.length === 1 ? [userId, peers[0].userId] : [userId];
       this.messagesGateway.emitRead(recipients, conversationId);
     }
+    return { ok: true };
+  }
+
+  async editMessage(userId: string, conversationId: string, messageId: string, dto: EditMessageDto) {
+    const content = dto.content.trim();
+    if (!content) throw new BadRequestException('Message content is required');
+    if (content.length > 4000) throw new BadRequestException('Message content is too long');
+    const where = await this.ownedMessage(userId, conversationId, messageId);
+    const peers = await this.messageAccess.messagingPeers(userId, conversationId);
+    const message = await this.prisma.message.update({
+      where: { ...where, type: MessageType.TEXT },
+      data: { content, editedAt: new Date() },
+      select: { id: true, content: true, editedAt: true },
+    }).catch(handleMissingMessage);
+    this.messagesGateway.emitMessageChanged([userId, ...peers], conversationId);
+    return message;
+  }
+
+  async deleteMessage(userId: string, conversationId: string, messageId: string) {
+    const where = await this.ownedMessage(userId, conversationId, messageId);
+    const { conversation } = await this.prisma.message.delete({
+      where,
+      select: { conversation: { select: { members: { select: { userId: true } } } } },
+    }).catch(handleMissingMessage);
+    this.messagesGateway.emitMessageChanged(conversation.members.map((member) => member.userId), conversationId);
     return { ok: true };
   }
 
@@ -318,6 +352,16 @@ export class MessagesService {
     });
     if (!membership) throw new NotFoundException('Conversation not found');
     return membership;
+  }
+
+  private async ownedMessage(userId: string, conversationId: string, id: string): Promise<Prisma.MessageWhereUniqueInput> {
+    const { historyClearedAt } = await this.requireMembership(userId, conversationId);
+    return {
+      id,
+      conversationId,
+      senderId: userId,
+      ...(historyClearedAt && { createdAt: { gt: historyClearedAt } }),
+    };
   }
 
   private emitNotice(peerIds: string[], conversationId: string, message: {

@@ -103,8 +103,8 @@ export class AuthController {
 
   @Post('logout')
   @UseGuards(JwtAuthGuard)
-  logout(@CurrentUser() user: { sub: string }, @Body() dto: LogoutDto) {
-    return this.authService.logout(user.sub, dto.refreshToken);
+  logout(@CurrentUser() user: { sub: string; sid?: string }, @Body() dto: LogoutDto) {
+    return this.authService.logout(user.sub, dto.refreshToken, user.sid);
   }
 
   @Post('forgot-password')

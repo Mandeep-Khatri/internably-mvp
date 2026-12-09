@@ -15,6 +15,8 @@ import {
 import { Avatar, PostCard, colors, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
+import { type ProfileSetupAccount } from '../auth/profile-setup';
+import { PROFILE_SETUP_QUERY_KEY } from '../auth/useProfileSetup';
 import ScreenContainer from '../shared/ScreenContainer';
 import FeedTopBar from '../shared/FeedTopBar';
 import SharePostModal from '../shared/SharePostModal';
@@ -171,6 +173,8 @@ export default function FeedScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const viewerId = meQuery.data?.id ??
+    queryClient.getQueryData<ProfileSetupAccount>(PROFILE_SETUP_QUERY_KEY)?.id;
   const posts = usePostActions(meQuery.data?.id);
   const connectionsQuery = useQuery<Connection[]>({
     queryKey: ['connections'],
@@ -383,31 +387,43 @@ export default function FeedScreen() {
               progressViewOffset={topBarHeight}
             />
           }
-          renderItem={({ item }) => (
-            <PostCard
-              variant="feed"
-              authorName={postAuthorName(item)}
-              subtitle={postSubtitle(item)}
-              timestamp={formatTime(item.createdAt)}
-              avatarUrl={item.author?.profile?.avatarUrl ?? null}
-              content={item.content}
-              imageUrl={item.imageUrl ?? null}
-              likes={item._count?.likes ?? 0}
-              comments={item._count?.comments ?? 0}
-              liked={Boolean(item.likedByMe)}
-              likeDisabled={toggleLikeMutation.isPending && toggleLikeMutation.variables?.id === item.id}
-              onLike={() => toggleLikeMutation.mutate(item)}
-              onComment={() => setCommentsPostId(item.id)}
-              onShare={() => setPostToShare(item)}
-              {...posts.actionsFor(item, () => setReportTarget({
-                type: 'post',
-                id: item.id,
-                label: `${postAuthorName(item)}'s post`,
-              }))}
-              onPressAuthor={item.author?.id ? () => router.push(`/profile/${item.author?.id}`) : undefined}
-              onPressPost={() => router.push(`/posts/${item.id}`)}
-            />
-          )}
+          renderItem={({ item }) => {
+            const authorId = item.author?.id;
+
+            function openAuthor() {
+              if (authorId === viewerId) {
+                router.navigate('/(tabs)/profile');
+              } else {
+                router.push(`/profile/${authorId}`);
+              }
+            }
+
+            return (
+              <PostCard
+                variant="feed"
+                authorName={postAuthorName(item)}
+                subtitle={postSubtitle(item)}
+                timestamp={formatTime(item.createdAt)}
+                avatarUrl={item.author?.profile?.avatarUrl ?? null}
+                content={item.content}
+                imageUrl={item.imageUrl ?? null}
+                likes={item._count?.likes ?? 0}
+                comments={item._count?.comments ?? 0}
+                liked={Boolean(item.likedByMe)}
+                likeDisabled={toggleLikeMutation.isPending && toggleLikeMutation.variables?.id === item.id}
+                onLike={() => toggleLikeMutation.mutate(item)}
+                onComment={() => setCommentsPostId(item.id)}
+                onShare={() => setPostToShare(item)}
+                {...posts.actionsFor(item, () => setReportTarget({
+                  type: 'post',
+                  id: item.id,
+                  label: `${postAuthorName(item)}'s post`,
+                }))}
+                onPressAuthor={authorId ? openAuthor : undefined}
+                onPressPost={() => router.push(`/posts/${item.id}`)}
+              />
+            );
+          }}
           ListEmptyComponent={
             <View style={styles.emptyWrap}>
               <Text style={styles.emptyTitle}>No posts yet</Text>

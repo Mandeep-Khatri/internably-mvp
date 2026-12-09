@@ -6,6 +6,7 @@ export type ConversationSummary = {
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
   chatActionsEnabled?: boolean;
+  messageActionsEnabled?: boolean;
   peerLastReadAt?: string | null;
   members?: Array<{
     user?: {
@@ -15,6 +16,17 @@ export type ConversationSummary = {
     };
   }>;
   messages?: Array<{ content?: string | null; createdAt?: string; type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' }>;
+};
+
+export type ProfilePeer = {
+  id: string;
+  username?: string | null;
+  profile?: {
+    firstName?: string | null;
+    lastName?: string | null;
+    headline?: string | null;
+    avatarUrl?: string | null;
+  } | null;
 };
 
 export const ResourcesApi = {
@@ -46,10 +58,20 @@ export const ResourcesApi = {
     conversationId: string,
     payload: { content?: string; sharedPostId?: string },
   ) => (await api.post(`/conversations/${conversationId}/messages`, payload)).data,
+  editMessage: async (conversationId: string, messageId: string, content: string) =>
+    (await api.patch<{ id: string; content: string; editedAt: string }>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`, { content },
+    )).data,
+  deleteMessage: async (conversationId: string, messageId: string) => {
+    await api.delete(`/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`);
+  },
   usersMe: async () => (await api.get('/users/me')).data,
   logout: async (refreshToken: string) => (await api.post('/auth/logout', { refreshToken })).data,
   deleteMe: async () => (await api.delete<{ success: boolean; appleRevocationPending?: boolean }>('/users/me')).data,
   userById: async (id: string) => (await api.get(`/users/${id}`)).data,
+  profilePeers: async (id: string, mutual: boolean, signal?: AbortSignal) => (
+    await api.get<ProfilePeer[]>(`/users/${encodeURIComponent(id)}/peers`, { params: { mutual }, signal })
+  ).data,
   updateMe: async (payload: Record<string, unknown>) => (await api.patch('/users/me', payload)).data,
   usersSearch: async (q: string) => (await api.get('/users/search', { params: { q } })).data,
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,

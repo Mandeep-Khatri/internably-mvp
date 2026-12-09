@@ -1,39 +1,58 @@
-import { useQuery } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { skipToken, useQuery } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
+import { router, useLocalSearchParams } from 'expo-router';
 import React from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar, colors, spacing } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, type ProfilePeer } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 
-type Peer = {
-  id: string;
-  username?: string | null;
-  profile?: {
-    firstName?: string | null;
-    lastName?: string | null;
-    headline?: string | null;
-    avatarUrl?: string | null;
-  } | null;
-};
-
-type Connection = { userAId: string; userBId: string; userA?: Peer; userB?: Peer };
+type Connection = { userAId: string; userBId: string; userA?: ProfilePeer; userB?: ProfilePeer };
 
 export default function PeersScreen() {
+  const params = useLocalSearchParams<{ memberId?: string; mutual?: string }>();
+  const memberId = typeof params.memberId === 'string' ? params.memberId : undefined;
+  const mutual = params.mutual === 'true';
   const me = useQuery<{ id: string }>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
   const connections = useQuery<Connection[]>({
     queryKey: ['connections'],
     queryFn: ResourcesApi.connections,
+    enabled: !memberId,
     refetchOnMount: 'always',
+  });
+  const profilePeers = useQuery({
+    queryKey: ['profile-peers', memberId, mutual],
+    queryFn: memberId ? ({ signal }) => ResourcesApi.profilePeers(memberId, mutual, signal) : skipToken,
+    refetchOnMount: 'always',
+    gcTime: 0,
+    retry: false,
   });
 
   const meId = me.data?.id;
-  const peers = new Map<string, Peer>();
-  if (meId) {
+  const ownPeers = new Map<string, ProfilePeer>();
+  if (!memberId && meId) {
     for (const connection of connections.data ?? []) {
-      const peer: Peer | undefined = connection.userAId === meId ? connection.userB
+      const peer: ProfilePeer | undefined = connection.userAId === meId ? connection.userB
         : connection.userBId === meId ? connection.userA : undefined;
-      if (peer && peer.id !== meId) peers.set(peer.id, peer);
+      if (peer && peer.id !== meId) ownPeers.set(peer.id, peer);
+    }
+  }
+  const peers = memberId ? (profilePeers.isError ? [] : profilePeers.data ?? []) : [...ownPeers.values()];
+  const loading = memberId ? profilePeers.isPending : me.isPending || connections.isFetching;
+  const loadError = memberId ? profilePeers.isError : !meId || connections.isError;
+  const unavailable = Boolean(memberId && isAxiosError(profilePeers.error) && profilePeers.error.response?.status === 404);
+  const refreshing = memberId ? profilePeers.isRefetching : !connections.isPending && connections.isFetching;
+  const title = memberId ? (mutual ? 'Mutual peers' : 'Peers') : 'Your peers';
+  const emptyMessage = memberId
+    ? (mutual ? 'You don’t have any mutual peers yet.' : 'This member has no peers to show yet.')
+    : 'No peers yet. Once a request is accepted, that person will appear here.';
+
+  function refreshPeers() {
+    if (memberId) {
+      void profilePeers.refetch();
+    } else {
+      void me.refetch();
+      void connections.refetch();
     }
   }
 
@@ -42,17 +61,21 @@ export default function PeersScreen() {
       <Pressable accessibilityRole="button" onPress={() => router.back()} hitSlop={12} style={styles.back}>
         <Text style={styles.link}>Back</Text>
       </Pressable>
-      <Text accessibilityRole="header" style={styles.title}>Your peers</Text>
+      <Text accessibilityRole="header" style={styles.title}>{title}</Text>
       <FlatList
-        data={[...peers.values()]}
+        data={peers}
         keyExtractor={(peer) => peer.id}
-        refreshing={!connections.isPending && connections.isFetching}
-        onRefresh={() => { void connections.refetch(); }}
+        refreshing={refreshing}
+        onRefresh={refreshPeers}
         renderItem={({ item }) => {
           const name = [item.profile?.firstName, item.profile?.lastName].map((part) => part?.trim()).filter(Boolean).join(' ')
             || item.username || 'Internably Member';
           return (
-            <Pressable accessibilityRole="link" style={styles.row} onPress={() => router.push(`/profile/${item.id}`)}>
+            <Pressable
+              accessibilityRole="link"
+              style={styles.row}
+              onPress={() => router.push(item.id === meId ? '/(tabs)/profile' : `/profile/${item.id}`)}
+            >
               <Avatar name={name} uri={item.profile?.avatarUrl} size={48} />
               <View style={styles.details}>
                 <Text style={styles.name}>{name}</Text>
@@ -61,17 +84,19 @@ export default function PeersScreen() {
             </Pressable>
           );
         }}
-        ListEmptyComponent={me.isPending || connections.isFetching ? (
+        ListEmptyComponent={loading ? (
           <ActivityIndicator color={colors.primary} />
-        ) : !meId || connections.isError ? (
+        ) : loadError ? (
           <View style={styles.empty}>
-            <Text style={styles.note}>Couldn’t load your peers.</Text>
-            <Pressable accessibilityRole="button" onPress={() => { void me.refetch(); void connections.refetch(); }}>
-              <Text style={styles.link}>Try again</Text>
-            </Pressable>
+            <Text style={styles.note}>{unavailable ? 'This peer list is unavailable.' : 'Couldn’t load peers.'}</Text>
+            {!unavailable && (
+              <Pressable accessibilityRole="button" onPress={refreshPeers}>
+                <Text style={styles.link}>Try again</Text>
+              </Pressable>
+            )}
           </View>
         ) : (
-          <Text style={[styles.note, styles.empty]}>No peers yet. Once a request is accepted, that person will appear here.</Text>
+          <Text style={[styles.note, styles.empty]}>{emptyMessage}</Text>
         )}
       />
     </ScreenContainer>

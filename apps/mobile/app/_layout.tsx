@@ -1,10 +1,11 @@
 import { Stack } from 'expo-router';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Text, TextInput } from 'react-native';
+import { Platform, Text, TextInput } from 'react-native';
 import { queryClient } from '@/lib/query-client';
 import { useAuthStore } from '@/store/auth-store';
 import LiveMessages from '@/screens/messages/LiveMessages';
+import IosPushNotifications from '@/screens/shared/IosPushNotifications';
 
 export default function RootLayout() {
   const hydrate = useAuthStore((s) => s.hydrate);
@@ -34,6 +35,7 @@ export default function RootLayout() {
     <QueryClientProvider client={queryClient}>
       <LiveMessages>
         <Stack screenOptions={{ headerShown: false }} />
+        {Platform.OS === 'ios' && <IosPushNotifications />}
       </LiveMessages>
     </QueryClientProvider>
   );

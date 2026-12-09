@@ -97,6 +97,11 @@ export default function LiveMessages({ children }: PropsWithChildren) {
       setNotice((current) => current?.conversationId === event.conversationId ? null : current);
       void clearChatCaches(qc, event);
     });
+    socket.on('message:changed', (event: unknown) => {
+      if (!active) return;
+      const threadId = readNoticeThread(event);
+      if (threadId) refresh(threadId);
+    });
     socket.on('message:received', (event: unknown) => {
       if (!active || !isMessageNotice(event) || received.has(event.messageId)) return;
       received.add(event.messageId);

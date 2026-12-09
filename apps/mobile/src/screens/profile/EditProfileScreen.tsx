@@ -15,7 +15,7 @@ type ProfileState = {
   city: string;
   major: string;
   internshipCompany: string;
-  skills: string;
+  interests: string;
   portfolioUrl: string;
 };
 
@@ -36,7 +36,7 @@ export default function EditProfileScreen() {
     city: '',
     major: '',
     internshipCompany: '',
-    skills: '',
+    interests: '',
     portfolioUrl: '',
   });
 
@@ -52,7 +52,7 @@ export default function EditProfileScreen() {
       city: profile.city ?? '',
       major: profile.major ?? '',
       internshipCompany: profile.company?.name ?? profile.internshipCompany ?? '',
-      skills: Array.isArray(profile.interests)
+      interests: Array.isArray(profile.interests)
         ? profile.interests
             .map((item: unknown) => {
               if (typeof item === 'string') return item;
@@ -85,9 +85,9 @@ export default function EditProfileScreen() {
         city: form.city,
         major: form.major,
         internshipCompany: form.internshipCompany,
-        interests: form.skills
+        interests: form.interests
           .split(',')
-          .map((skill) => skill.trim())
+          .map((interest) => interest.trim())
           .filter(Boolean),
         linkedinUrl: form.portfolioUrl.trim() || null,
       }),
@@ -118,7 +118,7 @@ export default function EditProfileScreen() {
         onChangeText={(v) => setForm((p) => ({ ...p, portfolioUrl: v }))}
         autoCapitalize="none"
       />
-      <Input label="Skills (comma separated)" value={form.skills} onChangeText={(v) => setForm((p) => ({ ...p, skills: v }))} />
+      <Input label="Interests (comma separated)" value={form.interests} onChangeText={(v) => setForm((p) => ({ ...p, interests: v }))} />
 
       <Button
         title={mutation.isPending ? 'Saving...' : 'Save Profile'}

@@ -1,8 +1,10 @@
 import { isAxiosError } from 'axios';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { api } from './client';
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_CAMERA_PHOTO_EDGE = 1600;
 
 export type ChatPhotoDraft = { uri: string; base64: string };
 type ChatPhotoResponse = { mimeType: 'image/jpeg' | 'image/png'; width: number; height: number; base64: string };
@@ -16,14 +18,45 @@ export async function chooseChatPhoto(): Promise<ChatPhotoDraft | undefined> {
   }).catch(() => { throw new Error('Couldn’t open the photo library. Check photo access and try again.'); });
   if (result.canceled) return;
   const asset = result.assets[0];
-  const base64 = asset?.base64;
-  if (!asset?.uri || !base64) throw new Error('Couldn’t read that photo. Choose another one.');
+  return photoDraft(asset?.uri, asset?.base64);
+}
+
+export async function takeChatPhoto(): Promise<ChatPhotoDraft | undefined> {
+  const permission = await ImagePicker.requestCameraPermissionsAsync();
+  if (!permission.granted) {
+    throw new Error(permission.canAskAgain
+      ? 'Allow camera access to take a photo, or choose one from your library.'
+      : 'Camera access is off. Enable it in your device settings to take a photo.');
+  }
+
+  const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 })
+    .catch(() => { throw new Error('Couldn’t open the camera. You can still choose a photo from your library.'); });
+  if (result.canceled) return;
+  const asset = result.assets[0];
+  if (!asset?.uri) throw new Error('Couldn’t read that photo. Try taking it again.');
+
+  const context = ImageManipulator.manipulate(asset.uri);
+  try {
+    if (Math.max(asset.width, asset.height) > MAX_CAMERA_PHOTO_EDGE) {
+      context.resize(asset.width >= asset.height ? { width: MAX_CAMERA_PHOTO_EDGE } : { height: MAX_CAMERA_PHOTO_EDGE });
+    }
+    const image = await context.renderAsync();
+    const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.75, base64: true })
+      .finally(() => image.release());
+    return photoDraft(saved.uri, saved.base64);
+  } finally {
+    context.release();
+  }
+}
+
+function photoDraft(uri?: string, base64?: string | null): ChatPhotoDraft {
+  if (!uri || !base64) throw new Error('Couldn’t read that photo. Choose another one.');
   const size = Math.floor(base64.length * 3 / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
   if (size > MAX_PHOTO_BYTES) throw new Error('That photo is too large. Choose a photo under 2 MB.');
   if (!base64.startsWith('/9j/') && !base64.startsWith('iVBORw0KGgo')) {
     throw new Error('Choose a JPEG or PNG photo.');
   }
-  return { uri: asset.uri, base64 };
+  return { uri, base64 };
 }
 
 export async function sendChatPhoto<Message>(conversationId: string, content: string, photo: ChatPhotoDraft) {

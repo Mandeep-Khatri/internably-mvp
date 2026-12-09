@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import React from 'react';
-import { Alert, FlatList, Image, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Image, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -12,6 +12,7 @@ type UserProfileResponse = {
   id: string;
   connectionsCount?: number;
   mutualConnectionsCount?: number;
+  peerListsEnabled?: boolean;
   profile?: {
     firstName?: string | null;
     lastName?: string | null;
@@ -37,6 +38,22 @@ type OutgoingConnectionRequest = {
   toUser?: UserProfileResponse;
 };
 
+function ProfileMessageButton({ opening, onPress }: { opening: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Open private chat"
+      accessibilityState={{ disabled: opening, busy: opening }}
+      disabled={opening}
+      onPress={onPress}
+      style={styles.iconButton}
+    >
+      {opening ? <ActivityIndicator size="small" color={colors.primary} />
+        : <Feather name="message-circle" size={22} color="#111111" />}
+    </Pressable>
+  );
+}
+
 export default function UserProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const userId = String(id);
@@ -45,6 +62,7 @@ export default function UserProfileScreen() {
   const [blockVisible, setBlockVisible] = React.useState(false);
   const [reportVisible, setReportVisible] = React.useState(false);
   const [blockReason, setBlockReason] = React.useState('');
+  const openingChat = React.useRef(false);
   const qc = useQueryClient();
 
   const userQuery = useQuery<UserProfileResponse>({
@@ -98,7 +116,11 @@ export default function UserProfileScreen() {
   const removeMutation = useMutation({
     mutationFn: async () => ResourcesApi.removeConnection(userId),
     onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['connections'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['connections'] }),
+        qc.invalidateQueries({ queryKey: ['user', userId] }),
+        qc.invalidateQueries({ queryKey: ['profile-peers'] }),
+      ]);
       Alert.alert('Removed', 'Peer removed from your network.');
     },
     onError: (error: unknown) => {
@@ -113,7 +135,11 @@ export default function UserProfileScreen() {
     onSuccess: async () => {
       setBlockVisible(false);
       setBlockReason('');
-      await qc.invalidateQueries({ queryKey: ['connections'] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['connections'] }),
+        qc.invalidateQueries({ queryKey: ['user', userId] }),
+        qc.invalidateQueries({ queryKey: ['profile-peers'] }),
+      ]);
       Alert.alert('Blocked', 'This user has been blocked.');
     },
     onError: (error: unknown) => {
@@ -134,6 +160,7 @@ export default function UserProfileScreen() {
       const text = Array.isArray(message) ? message.join(', ') : message ?? 'Please try again.';
       Alert.alert('Unable to message', text);
     },
+    onSettled: () => { openingChat.current = false; },
   });
 
   const profile = userQuery.data?.profile;
@@ -151,7 +178,7 @@ export default function UserProfileScreen() {
   const location = profile?.city?.trim() || '';
   const schoolCompany = [profile?.internshipCompany, profile?.school?.name].filter(Boolean).join(' · ');
   const schoolCompanyLine = [schoolCompany, location].filter(Boolean).join(' · ');
-  const skills = Array.isArray(profile?.interests)
+  const interests = Array.isArray(profile?.interests)
     ? profile?.interests
         .map((item: unknown) => {
           if (typeof item === 'string') return item;
@@ -174,14 +201,20 @@ export default function UserProfileScreen() {
     (edge) => edge.userAId === userId || edge.userBId === userId || edge.userA?.id === userId || edge.userB?.id === userId,
   );
   const isRequested = (outgoingQuery.data ?? []).some((request) => request.toUserId === userId);
-  const peersCount =
-    typeof (userQuery.data as any)?.connectionsCount === 'number'
-      ? (userQuery.data as any)?.connectionsCount
-      : null;
-  const mutualPeers =
-    typeof (userQuery.data as any)?.mutualConnectionsCount === 'number'
-      ? (userQuery.data as any)?.mutualConnectionsCount
-      : null;
+  const peersCount = userQuery.data?.connectionsCount;
+  const mutualPeers = userQuery.data?.mutualConnectionsCount;
+  const peerListsEnabled = !userQuery.isError && userQuery.data?.peerListsEnabled === true;
+  const canOpenPeers = peerListsEnabled && (isConnected || meQuery.data?.id === userId);
+
+  function openPeerList(mutual: boolean) {
+    router.push({ pathname: '/profile/peers', params: { memberId: userId, mutual: String(mutual) } });
+  }
+
+  function openPrivateChat() {
+    if (openingChat.current) return;
+    openingChat.current = true;
+    messageMutation.mutate();
+  }
 
   return (
     <ScreenContainer noPadding scroll={false}>
@@ -209,9 +242,7 @@ export default function UserProfileScreen() {
         </View>
 
         <View style={styles.actions}>
-          <Pressable onPress={() => messageMutation.mutate()} style={styles.iconButton}>
-            <Feather name="message-circle" size={22} color="#111111" />
-          </Pressable>
+          <ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />
           <Pressable onPress={() => setMenuOpen((prev) => !prev)} style={styles.iconButton}>
             <Feather name="more-vertical" size={22} color="#111111" />
           </Pressable>
@@ -298,25 +329,42 @@ export default function UserProfileScreen() {
 
             <View style={styles.infoCard}>
               <View style={styles.nameRow}>
-                <Text style={styles.nameText}>{name}</Text>
-                {!!pronouns && <Text style={styles.pronouns}>{pronouns}</Text>}
+                <View style={styles.nameIdentity}>
+                  <Text style={styles.nameText}>{name}</Text>
+                  {!!pronouns && <Text style={styles.pronouns}>{pronouns}</Text>}
+                </View>
+                <ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />
               </View>
               {!!websiteUrl && <Text style={styles.portfolio}>{websiteUrl}</Text>}
               {!!bioLine && <Text style={styles.bio}>{bioLine}</Text>}
               {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
               {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
-              {!!skills.length && (
-                <Text style={styles.detailLine}>Skills: {skills.join(', ')}</Text>
+              {!!interests.length && (
+                <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
               )}
               {!!schoolCompanyLine && <Text style={styles.schoolCompany}>{schoolCompanyLine}</Text>}
 
               <View style={styles.statsRow}>
-                <Text style={styles.statsText}>
-                  Peers: {peersCount === null ? '—' : peersCount}
-                </Text>
-                <Text style={styles.statsText}>
-                  Mutual peers: {mutualPeers === null ? '—' : mutualPeers}
-                </Text>
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityHint="Opens this member’s peers"
+                  disabled={!canOpenPeers}
+                  hitSlop={6}
+                  onPress={() => openPeerList(false)}
+                  style={styles.statsLink}
+                >
+                  <Text style={[styles.statsText, styles.peersText]}>Peers: {peersCount ?? '—'}</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityHint="Opens the peers you share with this member"
+                  disabled={!peerListsEnabled}
+                  hitSlop={6}
+                  onPress={() => openPeerList(true)}
+                  style={styles.statsLink}
+                >
+                  <Text style={[styles.statsText, styles.mutualPeersText]}>Mutual peers: {mutualPeers ?? '—'}</Text>
+                </Pressable>
               </View>
 
               <Pressable
@@ -530,10 +578,18 @@ const styles = StyleSheet.create({
   },
   nameRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  nameIdentity: {
+    flexDirection: 'row',
     alignItems: 'flex-end',
+    flexShrink: 1,
+    flexWrap: 'wrap',
     gap: 6,
   },
   nameText: {
+    flexShrink: 1,
     color: '#1A1A1A',
     ...typography.sectionHeader,
     fontSize: 48 / 2,
@@ -541,6 +597,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   pronouns: {
+    flexShrink: 1,
     color: '#5E5E5E',
     ...typography.subtitle,
     lineHeight: 28,
@@ -570,15 +627,21 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   statsRow: {
-    marginTop: 12,
+    marginTop: spacing.xs,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 16,
   },
+  statsLink: {
+    minHeight: 32,
+    justifyContent: 'center',
+  },
   statsText: {
-    color: '#2B2B2B',
     ...typography.secondary,
     fontWeight: '600',
   },
+  peersText: { color: '#1F4A97' },
+  mutualPeersText: { color: colors.primary },
   connectBtn: {
     marginTop: spacing.md,
     minHeight: 44,

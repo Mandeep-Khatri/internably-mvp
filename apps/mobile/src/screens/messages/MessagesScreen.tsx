@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -37,6 +37,7 @@ function conversationAvatar(c: Conversation, meId?: string) {
 
 export default function MessagesScreen() {
   const [query, setQuery] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const listQuery = useQuery<Conversation[]>({
     queryKey: ['conversations'],
     queryFn: ResourcesApi.conversations,
@@ -58,6 +59,19 @@ export default function MessagesScreen() {
       return target.includes(q);
     });
   }, [conversations, meId, query]);
+
+  async function refreshInbox() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        listQuery.refetch({ cancelRefetch: false }),
+        meQuery.refetch({ cancelRefetch: false }),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   return (
     <ScreenContainer noPadding scroll={false}>
@@ -94,6 +108,10 @@ export default function MessagesScreen() {
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        alwaysBounceVertical
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refreshInbox} tintColor={colors.primary} colors={[colors.primary]} />
+        }
         renderItem={({ item }) => {
           const name = conversationName(item, meId);
           const latest = item.messages?.[0];

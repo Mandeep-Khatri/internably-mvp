@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
-import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Avatar, ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -59,6 +59,7 @@ export default function GrowScreen() {
   const [tab, setTab] = useState<'grow' | 'catchup'>('grow');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [refreshing, setRefreshing] = useState({ grow: false, catchup: false });
   const qc = useQueryClient();
   const trimmedQuery = query.trim();
   const searching = trimmedQuery.length > 0;
@@ -207,6 +208,23 @@ export default function GrowScreen() {
     trimmedQuery.length >= 2 &&
     (!searchMatchesCurrent || searchQuery.isFetching);
 
+  async function refreshNetwork() {
+    if (refreshing[tab]) return;
+    setRefreshing((current) => ({ ...current, [tab]: true }));
+    try {
+      const queries = tab === 'grow'
+        ? [meQuery, connectionsQuery, outgoingQuery, incomingQuery, searchMatchesCurrent ? searchQuery : suggestionsQuery]
+        : [incomingQuery, groupsQuery];
+      await Promise.all(queries.map(({ refetch }) => refetch({ cancelRefetch: false })));
+    } finally {
+      setRefreshing((current) => ({ ...current, [tab]: false }));
+    }
+  }
+
+  const refreshControl = (
+    <RefreshControl refreshing={refreshing[tab]} onRefresh={refreshNetwork} tintColor={colors.primary} colors={[colors.primary]} />
+  );
+
   return (
     <ScreenContainer noPadding scroll={false}>
       <View style={styles.headerRow}>
@@ -247,6 +265,8 @@ export default function GrowScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.gridContent}
           columnWrapperStyle={styles.column}
+          alwaysBounceVertical
+          refreshControl={refreshControl}
           renderItem={({ item }) => {
             const connected = connectedUserIds.has(item.id);
             const requested = outgoingUserIds.has(item.id);
@@ -323,6 +343,8 @@ export default function GrowScreen() {
           data={incomingQuery.data ?? []}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.groupContent}
+          alwaysBounceVertical
+          refreshControl={refreshControl}
           renderItem={({ item }) => {
             const responding = respondMutation.isPending && respondMutation.variables?.requestId === item.id;
             return (

@@ -14,7 +14,6 @@
       "usesAppleSignIn": true,
       "buildNumber": "1",
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Internably uses your photo library when you choose a profile or post image.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -30,6 +29,15 @@
       "expo-router",
       "expo-dev-client",
       "expo-apple-authentication",
+      "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Internably uses your photo library when you choose a photo for your profile, a post, or a private chat.",
+          "cameraPermission": "Internably uses your camera when you choose to take a photo in a private chat.",
+          "microphonePermission": false
+        }
+      ],
       [
         "react-native-nitro-google-signin",
         {

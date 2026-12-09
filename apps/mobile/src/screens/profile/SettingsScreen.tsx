@@ -2,10 +2,12 @@ import { Feather } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import React from 'react';
-import { Alert, Linking, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { colors, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import { appleLinkStatus, linkAppleAccount } from '@/api/apple-auth';
+import { manageIosPushPermission } from '@/api/push-notifications';
+import { signOut } from '@/api/sign-out';
 import { useAuthStore } from '@/store/auth-store';
 import ScreenContainer from '../shared/ScreenContainer';
 import { appleCancelled, appleErrorMessage, getAppleCredential, useAppleAvailability } from '../auth/apple-native';
@@ -60,7 +62,6 @@ function SettingsRow({
 
 export default function SettingsScreen() {
   const clearAuth = useAuthStore((state) => state.clear);
-  const refreshToken = useAuthStore((state) => state.refreshToken);
   const queryClient = useQueryClient();
   const appleAvailable = useAppleAvailability();
   const accessToken = useAuthStore((state) => state.accessToken);
@@ -89,16 +90,13 @@ export default function SettingsScreen() {
   });
 
   const logoutMutation = useMutation({
-    mutationFn: async () => {
-      if (refreshToken) {
-        await ResourcesApi.logout(refreshToken);
-      }
-    },
-    onSettled: async () => {
-      queryClient.clear();
-      await clearAuth();
-      router.replace('/(auth)/sign-in');
-    },
+    mutationFn: signOut,
+    onSettled: () => router.replace('/(auth)/sign-in'),
+  });
+
+  const pushPermission = useMutation({
+    mutationFn: manageIosPushPermission,
+    onError: () => Alert.alert('Couldn’t set up notifications', 'Check your connection and try again.'),
   });
 
   const deleteAccountMutation = useMutation({
@@ -175,9 +173,21 @@ export default function SettingsScreen() {
         <SettingsRow
           icon="user"
           title="Manage Profile"
-          subtitle="Update your profile, school, skills, and photos."
+          subtitle="Update your profile, school, interests, and photos."
           onPress={() => router.push('/profile/edit')}
         />
+        {Platform.OS === 'ios' && (
+          <>
+            <View style={styles.divider} />
+            <SettingsRow
+              icon="bell"
+              title="Push notifications"
+              subtitle="Manage message and activity alerts on this iPhone."
+              onPress={() => pushPermission.mutate()}
+              disabled={pushPermission.isPending}
+            />
+          </>
+        )}
         {appleAvailable && appleLink.data && (
           <>
             <View style={styles.divider} />

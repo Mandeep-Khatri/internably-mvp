@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
+import { router, useScrollToTop } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -116,6 +117,9 @@ export default function FeedScreen() {
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshInProgress = useRef(false);
+  const feedList = useRef<FlatList<FeedPost>>(null);
   const queryClient = useQueryClient();
   const topBarHeight = 76;
   const trimmedSearch = search.trim();
@@ -126,10 +130,33 @@ export default function FeedScreen() {
     return () => clearTimeout(timer);
   }, [trimmedSearch]);
 
-  const feedQuery = useQuery<FeedPost[]>({
+  const { data: feed, refetch: refetchFeed } = useQuery<FeedPost[]>({
     queryKey: ['feed'],
     queryFn: ResourcesApi.feed,
   });
+  const refreshFeed = useCallback(async () => {
+    if (refreshInProgress.current) return;
+    refreshInProgress.current = true;
+    setRefreshing(true);
+    try {
+      await refetchFeed({ cancelRefetch: false });
+    } finally {
+      refreshInProgress.current = false;
+      setRefreshing(false);
+    }
+  }, [refetchFeed]);
+  const homeTabAction = useMemo(() => ({
+    current: {
+      scrollToTop() {
+        Keyboard.dismiss();
+        setSearch('');
+        feedList.current?.scrollToOffset({ offset: 0, animated: false });
+        void refreshFeed();
+      },
+    },
+  }), [refreshFeed]);
+  useScrollToTop(homeTabAction);
+
   const notificationsQuery = useQuery<NotificationItem[]>({
     queryKey: ['notifications'],
     queryFn: ResourcesApi.notifications,
@@ -219,7 +246,6 @@ export default function FeedScreen() {
     },
   });
 
-  const feed = feedQuery.data ?? [];
   const outgoingUserIds = useMemo(
     () => new Set((outgoingQuery.data ?? []).map((request) => request.toUserId)),
     [outgoingQuery.data],
@@ -341,12 +367,22 @@ export default function FeedScreen() {
         />
       ) : (
         <FlatList
-          data={feed}
+          ref={feedList}
+          data={feed ?? []}
           key="feed"
           keyExtractor={(item) => item.id}
           contentContainerStyle={[styles.listContent, { paddingTop: topBarHeight + spacing.md }]}
           ItemSeparatorComponent={() => <View style={styles.postSeparator} />}
-          refreshControl={<RefreshControl refreshing={feedQuery.isRefetching} onRefresh={feedQuery.refetch} tintColor={colors.primary} />}
+          alwaysBounceVertical
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={refreshFeed}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressViewOffset={topBarHeight}
+            />
+          }
           renderItem={({ item }) => (
             <PostCard
               variant="feed"

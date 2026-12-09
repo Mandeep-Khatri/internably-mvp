@@ -1,4 +1,5 @@
 import React from 'react';
+import { Ionicons } from '@expo/vector-icons';
 import { Image, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Avatar } from './Avatar';
 import { PostPhotoViewer } from './PostPhotoViewer';
@@ -30,6 +31,7 @@ export type PostCardProps = {
 
 const OPTION_ROW_HEIGHT = 44;
 const OPTIONS_MENU_WIDTH = 160;
+const ACTION_ICON_SIZE = 22;
 
 function isLikelyImageUrl(uri?: string | null) {
   if (!uri) return false;
@@ -105,6 +107,9 @@ export const PostCard = React.memo(function PostCard({
   const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
   const hasCaption = Boolean(content.trim());
   const HeaderWrapper = onPressAuthor ? Pressable : View;
+  const likeCount = likes.toLocaleString();
+  const commentCount = comments.toLocaleString();
+  const isLikeDisabled = !onLike || likeDisabled;
 
   function openOptions() {
     optionsButton.current?.measureInWindow((x, y, buttonWidth, buttonHeight) => {
@@ -199,24 +204,36 @@ export const PostCard = React.memo(function PostCard({
         </Pressable>
       )}
 
-      <View style={styles.metricsRow}>
-        <Text style={styles.metricText}>{likes.toLocaleString()} likes</Text>
-        <Text style={styles.metricText}>{comments.toLocaleString()} comments</Text>
-      </View>
-
       <View style={styles.actionsRow}>
         <Pressable
-          disabled={!onLike || likeDisabled}
+          accessibilityRole="button"
+          accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
+          accessibilityState={{ selected: liked, disabled: isLikeDisabled }}
+          disabled={isLikeDisabled}
           onPress={onLike}
-          style={[styles.actionBtn, liked && styles.likedBtn, likeDisabled && styles.disabledAction]}
+          style={[styles.actionBtn, isLikeDisabled && styles.disabledAction]}
         >
-          <Text style={[styles.actionText, liked && styles.likedText]}>Like</Text>
+          <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />
+          <Text style={styles.actionCount}>{likeCount}</Text>
         </Pressable>
-        <Pressable disabled={!onComment} onPress={onComment} style={styles.actionBtn}>
-          <Text style={styles.actionText}>Comment</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`View comments, ${commentCount} ${comments === 1 ? 'comment' : 'comments'}`}
+          disabled={!onComment}
+          onPress={onComment}
+          style={[styles.actionBtn, !onComment && styles.disabledAction]}
+        >
+          <Ionicons name="chatbubble-outline" size={ACTION_ICON_SIZE} color={colors.muted} />
+          <Text style={styles.actionCount}>{commentCount}</Text>
         </Pressable>
-        <Pressable disabled={!onShare} onPress={onShare} style={styles.actionBtn}>
-          <Text style={styles.actionText}>Share</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Share post"
+          disabled={!onShare}
+          onPress={onShare}
+          style={[styles.actionBtn, !onShare && styles.disabledAction]}
+        >
+          <Ionicons name="share-outline" size={ACTION_ICON_SIZE} color={colors.muted} />
         </Pressable>
       </View>
     </View>
@@ -318,26 +335,23 @@ const styles = StyleSheet.create({
     color: colors.primary,
     fontWeight: '600',
   },
-  metricsRow: {
-    marginTop: spacing.sm,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  metricText: {
+  actionCount: {
     color: colors.muted,
-    ...typography.caption,
+    ...typography.secondary,
   },
   actionsRow: {
     marginTop: spacing.sm,
     flexDirection: 'row',
     borderTopWidth: 1,
     borderTopColor: colors.border,
-    paddingTop: spacing.sm,
   },
   actionBtn: {
     flex: 1,
+    minHeight: 44,
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 4,
+    justifyContent: 'center',
+    gap: spacing.xs,
   },
   actionText: {
     color: colors.text,
@@ -348,13 +362,6 @@ const styles = StyleSheet.create({
     color: '#B42318',
     ...typography.secondary,
     fontWeight: '600',
-  },
-  likedBtn: {
-    backgroundColor: '#E7F6EA',
-    borderRadius: radius.pill,
-  },
-  likedText: {
-    color: colors.primary,
   },
   disabledAction: {
     opacity: 0.55,

@@ -3,10 +3,10 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
-import { Alert, FlatList, Image, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
-import { useAuthStore } from '@/store/auth-store';
+import { signOut } from '@/api/sign-out';
 import ScreenContainer from '../shared/ScreenContainer';
 import { File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
@@ -31,12 +31,12 @@ type MeResponse = {
 };
 
 export default function ProfileScreen() {
-  const clear = useAuthStore((s) => s.clear);
   const [search, setSearch] = useState('');
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [localBannerUri, setLocalBannerUri] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<'avatar' | 'banner' | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const meQuery = useQuery<MeResponse>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
   const connectionsQuery = useQuery<any[]>({ queryKey: ['connections'], queryFn: ResourcesApi.connections });
 
@@ -54,7 +54,7 @@ export default function ProfileScreen() {
     profile?.company?.name?.trim() ||
     profile?.internshipCompany?.trim() ||
     '';
-  const skills = Array.isArray(profile?.interests)
+  const interests = Array.isArray(profile?.interests)
     ? profile?.interests
         .map((item: unknown) => {
           if (typeof item === 'string') return item;
@@ -74,8 +74,26 @@ export default function ProfileScreen() {
   const schoolCompanyLine = [schoolCompany, location].filter(Boolean).join(' · ');
   const connectionsCount = connectionsQuery.data?.length ?? 0;
 
+  async function refreshProfile() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const [result] = await Promise.all([
+        meQuery.refetch({ cancelRefetch: false }),
+        connectionsQuery.refetch({ cancelRefetch: false }),
+      ]);
+      if (result.isSuccess && !uploading) {
+        // Use the refreshed URLs unless a new local preview appeared during the request.
+        setLocalAvatarUri((current) => current === localAvatarUri ? null : current);
+        setLocalBannerUri((current) => current === localBannerUri ? null : current);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function handleLogout() {
-    await clear();
+    await signOut();
     router.replace('/(auth)/sign-in');
   }
 
@@ -231,6 +249,10 @@ export default function ProfileScreen() {
         renderItem={() => null}
         keyExtractor={(_, i) => `${i}`}
         contentContainerStyle={styles.content}
+        alwaysBounceVertical
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refreshProfile} tintColor={colors.primary} colors={[colors.primary]} />
+        }
         ListHeaderComponent={
           <View>
             <View style={styles.bannerWrap}>
@@ -278,8 +300,8 @@ export default function ProfileScreen() {
               {!!bioLine && <Text style={styles.bio}>{bioLine}</Text>}
               {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
               {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
-              {!!skills.length && (
-                <Text style={styles.detailLine}>Skills: {skills.join(', ')}</Text>
+              {!!interests.length && (
+                <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
               )}
               <Text style={styles.schoolCompany}>{schoolCompanyLine || 'Southern Company · Alabama Agricultural and Mechanical University · Atlanta Metropolitan Area'}</Text>
               <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>

@@ -160,6 +160,7 @@ model Profile {
   schoolId             String?
   companyId            String?
   city                 String?
+  hometown             String?
   major                String?
   degree               String?
   graduationYear       Int?
@@ -168,6 +169,7 @@ model Profile {
   websiteUrl           String?
   avatarUrl            String?
   bannerUrl            String?
+  setupCompleted       Boolean  @default(false)
   openToNetwork        Boolean  @default(true)
   openToInternship     Boolean  @default(true)
   createdAt            DateTime @default(now())

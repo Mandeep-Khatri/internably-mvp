@@ -54,66 +54,93 @@ export class UsersService {
   }
 
   async updateMe(userId: string, dto: UpdateMeDto) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
-    if (!user || !user.profile) throw new NotFoundException('Profile not found');
-
-    const bio = dto.bio === user.profile.bio ? undefined : dto.bio;
-    if (typeof bio === 'string' && [...bio].length > BIO_CHARACTER_LIMIT) {
-      throw new BadRequestException(`Bio must be ${BIO_CHARACTER_LIMIT} characters or fewer.`);
-    }
-
-    let schoolId: string | undefined;
-    if (dto.school) {
-      const school = await this.prisma.school.upsert({
-        where: { name: dto.school },
-        create: { name: dto.school },
-        update: {},
+    await this.prisma.$transaction(async (prisma) => {
+      const profile = await prisma.profile.findUnique({
+        where: { userId },
+        include: { school: true, interests: { include: { interest: true } } },
       });
-      schoolId = school.id;
-    }
+      if (!profile) throw new NotFoundException('Profile not found');
 
-    let companyId: string | undefined;
-    if (dto.internshipCompany) {
-      const company = await this.prisma.company.upsert({
-        where: { name: dto.internshipCompany },
-        create: { name: dto.internshipCompany },
-        update: {},
+      const interestNames = dto.interests?.map((name) => name.trim()).filter(Boolean);
+      const savedInterest = profile.interests.find(({ interest }) => interest.name.trim())?.interest.name;
+      const submittedInterest = interestNames && (interestNames[0] ?? '');
+      const requiredFields = [
+        ['First name', dto.firstName, profile.firstName],
+        ['Last name', dto.lastName, profile.lastName],
+        ['University', dto.school, profile.school?.name],
+        ['Headline', dto.headline, profile.headline],
+        ['Pronouns', dto.pronouns, profile.pronouns],
+        ['City', dto.city, profile.city],
+        ['Major', dto.major, profile.major],
+        ['At least one interest', submittedInterest, savedInterest],
+      ] as const;
+
+      const missingFields = requiredFields.filter(([, submitted, saved]) => {
+        const value = submitted === undefined ? saved : submitted;
+        // Older clients can update an incomplete profile, but cannot clear a required value.
+        return !value?.trim() && (dto.completeSetup === true || Boolean(saved?.trim()));
       });
-      companyId = company.id;
-    }
+      if (missingFields.length) {
+        throw new BadRequestException(missingFields.map(([label]) => `${label} is required.`));
+      }
 
-    const updated = await this.prisma.profile.update({
-      where: { userId },
-      data: {
-        firstName: dto.firstName,
-        lastName: dto.lastName,
-        pronouns: dto.pronouns,
-        headline: dto.headline,
-        bio,
-        schoolId,
-        major: dto.major,
-        degree: dto.degree,
-        graduationYear: dto.graduationYear,
-        city: dto.city,
-        companyId,
-        linkedinUrl: dto.linkedinUrl,
-        avatarUrl: dto.avatarUrl,
-        bannerUrl: dto.bannerUrl,
-        openToNetwork: dto.openToNetwork,
-        openToInternship: dto.openToInternship,
-      },
-      include: { school: true, company: true, interests: { include: { interest: true } } },
-    });
+      const bio = dto.bio === profile.bio ? undefined : dto.bio;
+      if (typeof bio === 'string' && [...bio].length > BIO_CHARACTER_LIMIT) {
+        throw new BadRequestException(`Bio must be ${BIO_CHARACTER_LIMIT} characters or fewer.`);
+      }
 
-    if (dto.interests) {
-      await this.prisma.userInterest.deleteMany({ where: { profileId: updated.id } });
-      for (const name of dto.interests) {
-        const interest = await this.prisma.interest.upsert({ where: { name }, create: { name }, update: {} });
-        await this.prisma.userInterest.create({
-          data: { userId, profileId: updated.id, interestId: interest.id },
+      const schoolName = dto.school?.trim();
+      const school = schoolName ? await prisma.school.upsert({
+        where: { name: schoolName },
+        create: { name: schoolName },
+        update: {},
+        select: { id: true },
+      }) : undefined;
+
+      const companyName = dto.internshipCompany?.trim();
+      const company = companyName ? await prisma.company.upsert({
+        where: { name: companyName },
+        create: { name: companyName },
+        update: {},
+        select: { id: true },
+      }) : undefined;
+
+      await prisma.profile.update({
+        where: { userId },
+        data: {
+          firstName: dto.firstName?.trim() || undefined,
+          lastName: dto.lastName?.trim() || undefined,
+          pronouns: dto.pronouns?.trim() || undefined,
+          headline: dto.headline?.trim() || undefined,
+          bio,
+          schoolId: school?.id,
+          major: dto.major?.trim() || undefined,
+          degree: dto.degree,
+          graduationYear: dto.graduationYear,
+          city: dto.city?.trim() || undefined,
+          hometown: dto.hometown === undefined ? undefined : dto.hometown?.trim() || null,
+          companyId: dto.internshipCompany === null ? null : company?.id,
+          linkedinUrl: dto.linkedinUrl,
+          avatarUrl: dto.avatarUrl,
+          bannerUrl: dto.bannerUrl,
+          setupCompleted: dto.completeSetup === true ? true : undefined,
+          openToNetwork: dto.openToNetwork,
+          openToInternship: dto.openToInternship,
+          // Serialize interest replacements even when interests are the only field being edited.
+          updatedAt: interestNames?.length ? new Date() : undefined,
+        },
+      });
+
+      if (interestNames?.length) {
+        const names = [...new Set(interestNames)];
+        await prisma.interest.createMany({ data: names.map((name) => ({ name })), skipDuplicates: true });
+        const interests = await prisma.interest.findMany({ where: { name: { in: names } }, select: { id: true } });
+        await prisma.userInterest.deleteMany({ where: { profileId: profile.id } });
+        await prisma.userInterest.createMany({
+          data: interests.map(({ id }) => ({ userId, profileId: profile.id, interestId: id })),
         });
       }
-    }
+    });
 
     return this.me(userId);
   }

@@ -368,11 +368,11 @@ export class AuthService {
     return candidate;
   }
 
-  private initialProfile(email: string, username: string) {
+  private initialProfile(email: string) {
     const university = this.inferUniversityFromEduEmail(email);
     return {
       create: {
-        firstName: username,
+        firstName: '',
         lastName: '',
         ...(university
           ? { school: { connectOrCreate: { where: { name: university }, create: { name: university } } } }
@@ -437,7 +437,7 @@ export class AuthService {
         verificationTokenExpiresAt: new Date(Date.now() + 24 * 60 * 60_000),
         // A new .edu signup does not need manual approval. Login still requires inbox verification.
         isApproved: true,
-        profile: this.initialProfile(normalizedEmail, username),
+        profile: this.initialProfile(normalizedEmail),
       },
     });
 
@@ -729,7 +729,7 @@ export class AuthService {
           passwordHash: pending.passwordHash,
           isVerified: true,
           isApproved: true,
-          profile: this.initialProfile(email, username),
+          profile: this.initialProfile(email),
         },
         select: appleUserSelect,
       });
@@ -832,9 +832,7 @@ export class AuthService {
       const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
       const inferredUniversity = this.inferUniversityFromEduEmail(normalizedEmail);
 
-      const displayName = tokenInfo.name?.trim() ?? '';
-      const fallbackFirstName = displayName.split(' ')[0] || localPart;
-      const fallbackLastName = displayName.split(' ').slice(1).join(' ') || '';
+      const [fallbackFirstName = '', ...fallbackLastName] = tokenInfo.name?.trim().split(/\s+/) ?? [];
 
       user = await this.prisma.user.create({
         data: {
@@ -846,7 +844,7 @@ export class AuthService {
           profile: {
             create: {
               firstName: tokenInfo.given_name?.trim() || fallbackFirstName,
-              lastName: tokenInfo.family_name?.trim() || fallbackLastName,
+              lastName: tokenInfo.family_name?.trim() || fallbackLastName.join(' '),
               avatarUrl: tokenInfo.picture ?? null,
               ...(inferredUniversity
                 ? {

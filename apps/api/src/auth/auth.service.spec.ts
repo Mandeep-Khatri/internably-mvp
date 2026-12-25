@@ -102,12 +102,12 @@ describe('AuthService', () => {
     expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
-  function mockGoogleResponse(email: string) {
+  function mockGoogleResponse(email: string, identity: { name?: string; given_name?: string; family_name?: string } = {}) {
     const aud = (process.env.GOOGLE_CLIENT_IDS || process.env.GOOGLE_CLIENT_ID || '')
       .split(',').map((value) => value.trim()).find(Boolean);
     jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: true,
-      json: async () => ({ email, email_verified: true, aud }),
+      json: async () => ({ email, email_verified: true, aud, ...identity }),
     } as Response);
     jwtService.signAsync.mockResolvedValueOnce('access-token').mockResolvedValueOnce('refresh-token');
     jwtService.verifyAsync.mockResolvedValue({});
@@ -127,6 +127,24 @@ describe('AuthService', () => {
     await expect(service.googleAuth('test-google-token', true)).resolves.toMatchObject({ accessToken: 'access-token' });
     expect(prisma.user.create).toHaveBeenCalledTimes(1);
     expect(prisma.user.create.mock.calls[0][0].data).not.toHaveProperty('ageConfirmed');
+    expect(prisma.user.create.mock.calls[0][0].data).toMatchObject({
+      username: 'newstudent',
+      profile: { create: { firstName: '', lastName: '' } },
+    });
+  });
+
+  it('uses the name supplied by Google when creating a profile', async () => {
+    const email = 'another-student@example.edu';
+    mockGoogleResponse(email, { name: '  Alex   Taylor ' });
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create.mockResolvedValue({ id: 'new-google-user', email, role: 'USER', isVerified: true, isApproved: true });
+
+    await service.googleAuth('test-google-token', true);
+
+    expect(prisma.user.create.mock.calls[0][0].data.profile.create).toMatchObject({
+      firstName: 'Alex',
+      lastName: 'Taylor',
+    });
   });
 
   it('does not force an existing Google user to repeat signup age confirmation', async () => {
@@ -176,6 +194,7 @@ describe('AuthService', () => {
       .resolves.toMatchObject({ message: 'Email verified and account created. You can now log in.' });
     expect(prisma.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
       email, username: 'studentone', passwordHash: pending.passwordHash, isApproved: true, isVerified: true,
+      profile: { create: { firstName: '', lastName: '' } },
     }) }));
 
     await expect(service.verifyEmailCode(email, code!, signupAttempt, true)).rejects.toThrow('Invalid or expired verification code');

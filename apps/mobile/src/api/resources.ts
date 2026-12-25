@@ -30,6 +30,14 @@ export type ProfilePeer = {
   } | null;
 };
 
+export type CompanyLogoResource = {
+  imageUrl: string;
+  sourceUrl: string;
+  credit: string | null;
+  license: string;
+  licenseUrl: string | null;
+};
+
 export const ResourcesApi = {
   feed: async () => (await api.get('/posts/feed')).data,
   groups: async () => (await api.get('/groups')).data,
@@ -70,6 +78,9 @@ export const ResourcesApi = {
   logout: async (refreshToken: string) => (await api.post('/auth/logout', { refreshToken })).data,
   deleteMe: async () => (await api.delete<{ success: boolean; appleRevocationPending?: boolean }>('/users/me')).data,
   userById: async (id: string) => (await api.get(`/users/${id}`)).data,
+  companyLogo: async (companyId: string, signal?: AbortSignal) => (
+    await api.get<{ logo: CompanyLogoResource | null }>(`/users/companies/${encodeURIComponent(companyId)}/logo`, { signal })
+  ).data.logo,
   profilePeers: async (id: string, mutual: boolean, signal?: AbortSignal) => (
     await api.get<ProfilePeer[]>(`/users/${encodeURIComponent(id)}/peers`, { params: { mutual }, signal })
   ).data,

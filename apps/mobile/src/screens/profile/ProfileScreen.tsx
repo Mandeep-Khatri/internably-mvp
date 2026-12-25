@@ -1,3 +1,4 @@
+import CompanyLogo from './CompanyLogo';
 import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -18,7 +19,7 @@ type MeResponse = {
     headline?: string | null;
     bio?: string | null;
     school?: { name?: string | null } | null;
-    company?: { name?: string | null } | null;
+    company?: { id?: string; name?: string | null } | null;
     major?: string | null;
     city?: string | null;
     avatarUrl?: string | null;
@@ -311,7 +312,12 @@ export default function ProfileScreen() {
               )}
 
               {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
-              {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
+              {!!internshipCompany && (
+                <View style={styles.companyDetailRow}>
+                  <CompanyLogo companyName={internshipCompany} companyId={profile?.company?.id} />
+                  <Text style={[styles.detailLine, styles.companyDetailText]}>Internship / Company: {internshipCompany}</Text>
+                </View>
+              )}
               {!!interests.length && (
                 <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
               )}
@@ -534,6 +540,8 @@ const styles = StyleSheet.create({
     color: '#2B2B2B',
     ...typography.body,
   },
+  companyDetailRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  companyDetailText: { flex: 1 },
   detailLine: {
     marginTop: 6,
     color: '#4F4F4F',

@@ -36,6 +36,26 @@ const OPTION_ROW_HEIGHT = 44;
 const OPTIONS_MENU_WIDTH = 160;
 const ACTION_ICON_SIZE = 22;
 
+export function PostLikeButton({
+  likes = 0, liked = false, likeDisabled = false, onLike,
+}: Pick<PostCardProps, 'likes' | 'liked' | 'likeDisabled' | 'onLike'>) {
+  const likeCount = likes.toLocaleString();
+  const disabled = !onLike || likeDisabled;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
+      accessibilityState={{ selected: liked, disabled }}
+      disabled={disabled}
+      onPress={onLike}
+      style={[styles.actionBtn, disabled && styles.disabledAction]}
+    >
+      <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />
+      <Text style={styles.actionCount}>{likeCount}</Text>
+    </Pressable>
+  );
+}
+
 function isLikelyImageUrl(uri?: string | null) {
   if (!uri) return false;
   if (!/^https?:\/\//i.test(uri)) return false;
@@ -134,9 +154,7 @@ export const PostCard = React.memo(function PostCard({
   const hasLinks = captionParts.some(({ url }) => Boolean(url));
   const hasPlainText = captionParts.some(({ text, url }) => !url && Boolean(text.trim()));
   const HeaderWrapper = onPressAuthor ? Pressable : View;
-  const likeCount = likes.toLocaleString();
   const commentCount = comments.toLocaleString();
-  const isLikeDisabled = !onLike || likeDisabled;
 
   function openOptions() {
     optionsButton.current?.measureInWindow((x, y, buttonWidth, buttonHeight) => {
@@ -249,17 +267,7 @@ export const PostCard = React.memo(function PostCard({
       )}
 
       <View style={styles.actionsRow}>
-        {reactionControl ?? (<Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
-          accessibilityState={{ selected: liked, disabled: isLikeDisabled }}
-          disabled={isLikeDisabled}
-          onPress={onLike}
-          style={[styles.actionBtn, isLikeDisabled && styles.disabledAction]}
-        >
-          <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />
-          <Text style={styles.actionCount}>{likeCount}</Text>
-        </Pressable>)}
+        {reactionControl ?? <PostLikeButton likes={likes} liked={liked} likeDisabled={likeDisabled} onLike={onLike} />}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View comments, ${commentCount} ${comments === 1 ? 'comment' : 'comments'}`}

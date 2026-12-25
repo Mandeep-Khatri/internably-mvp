@@ -152,68 +152,45 @@ export function ReactionCounts({ summary, inBubble = false }: { summary: Partial
 }
 
 export function ReactionButton({
-  summary, busy, onSelect, defaultReaction = 'LIKE', tapOpensPicker = false,
+  summary, busy, onSelect,
 }: {
   summary: ReactionSummary;
   busy: boolean;
   onSelect: (kind: ReactionKind | null) => void;
-  defaultReaction?: 'LIKE' | 'LOVE';
-  tapOpensPicker?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [anchor, setAnchor] = useState<ReactionPickerAnchor>();
-  const trigger = useRef<View>(null);
-  const showDefaultIcon = !summary.reactionCounts[defaultReaction] && (tapOpensPicker || !summary.myReaction);
   const quickReactionLabel = summary.myReaction
     ? `Remove ${REACTIONS[summary.myReaction].label} reaction`
-    : `React with ${REACTIONS[defaultReaction].label}`;
+    : 'React with Like';
 
-  function openPicker() {
-    if (tapOpensPicker) {
-      trigger.current?.measureInWindow((left, top, width, height) => {
-        if (width > 0 && height > 0) setAnchor({ left, top, bottom: top + height });
-      });
-    } else {
-      setExpanded((open) => !open);
-    }
+  function togglePicker() {
+    setExpanded((open) => !open);
   }
 
   function selectReaction(kind: ReactionKind | null) {
     setExpanded(false);
-    setAnchor(undefined);
     onSelect(kind);
   }
 
   return (
     <View>
       <Pressable
-        ref={trigger}
-        collapsable={false}
         accessibilityRole="button"
-        accessibilityLabel={tapOpensPicker ? 'Choose a post reaction' : quickReactionLabel}
-        accessibilityHint={tapOpensPicker ? undefined : 'Press and hold to choose an emoji'}
-        accessibilityState={{ selected: !!summary.myReaction, disabled: busy, expanded: expanded || !!anchor }}
-        accessibilityActions={tapOpensPicker ? undefined : [{ name: 'longpress', label: 'Choose reaction' }]}
-        onAccessibilityAction={tapOpensPicker ? undefined : openPicker}
+        accessibilityLabel={quickReactionLabel}
+        accessibilityHint="Press and hold to choose an emoji"
+        accessibilityState={{ selected: !!summary.myReaction, disabled: busy, expanded }}
+        accessibilityActions={[{ name: 'longpress', label: 'Choose reaction' }]}
+        onAccessibilityAction={togglePicker}
         disabled={busy}
-        onLongPress={openPicker}
-        onPress={tapOpensPicker ? openPicker : () => selectReaction(summary.myReaction ? null : defaultReaction)}
+        onLongPress={togglePicker}
+        onPress={() => selectReaction(summary.myReaction ? null : 'LIKE')}
         style={styles.button}
       >
-        {showDefaultIcon && <Feather name={defaultReaction === 'LOVE' ? 'heart' : 'thumbs-up'} size={19} color={colors.muted} />}
+        {!summary.reactionCounts.LIKE && !summary.myReaction && <Feather name="thumbs-up" size={19} color={colors.muted} />}
         <ReactionCounts summary={summary} />
       </Pressable>
       {expanded && (
         <ReactionPicker selected={summary.myReaction} disabled={busy} onSelect={selectReaction} />
-      )}
-      {anchor && (
-        <ReactionPopup
-          anchor={anchor}
-          selected={summary.myReaction}
-          disabled={busy}
-          onSelect={selectReaction}
-          onClose={() => setAnchor(undefined)}
-        />
       )}
     </View>
   );

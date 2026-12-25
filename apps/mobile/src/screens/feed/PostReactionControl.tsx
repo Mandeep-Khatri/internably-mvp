@@ -1,12 +1,17 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ReactionButton, previewReaction, useSetReaction, type ReactionSummary } from '../shared/Reactions';
+import { PostLikeButton } from '@internably/ui/src';
+import { previewReaction, useSetReaction, type ReactionSummary } from '../shared/Reactions';
 
 type PostWithReactions = Partial<ReactionSummary> & {
   id: string;
   likedByMe?: boolean;
   _count?: { likes?: number; comments?: number };
 };
+
+function totalReactions({ reactionCounts }: ReactionSummary) {
+  return Object.values(reactionCounts).reduce((total, count) => total + count, 0);
+}
 
 export default function PostReactionControl({ post }: { post: PostWithReactions }) {
   const client = useQueryClient();
@@ -17,7 +22,7 @@ export default function PostReactionControl({ post }: { post: PostWithReactions 
       likedByMe: summary.myReaction !== null,
       _count: {
         ...current._count,
-        likes: Object.values(summary.reactionCounts).reduce((total, count) => total + count, 0),
+        likes: totalReactions(summary),
       },
     });
     for (const queryKey of [['feed'], ['group-posts']]) {
@@ -30,13 +35,13 @@ export default function PostReactionControl({ post }: { post: PostWithReactions 
     myReaction: post.myReaction === undefined ? (post.likedByMe ? 'LOVE' : null) : post.myReaction,
     reactionCounts: post.reactionCounts ?? { LOVE: post._count?.likes ?? 0 },
   };
+  const visibleSummary = mutation.isPending ? previewReaction(summary, mutation.variables ?? null) : summary;
   return (
-    <ReactionButton
-      defaultReaction="LOVE"
-      tapOpensPicker
-      summary={mutation.isPending ? previewReaction(summary, mutation.variables ?? null) : summary}
-      busy={mutation.isPending}
-      onSelect={mutation.mutate}
+    <PostLikeButton
+      likes={totalReactions(visibleSummary)}
+      liked={visibleSummary.myReaction !== null}
+      likeDisabled={mutation.isPending}
+      onLike={() => mutation.mutate(summary.myReaction ? null : 'LOVE')}
     />
   );
 }

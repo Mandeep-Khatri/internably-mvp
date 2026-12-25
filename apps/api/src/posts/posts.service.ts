@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { NotificationType, type Prisma } from '@prisma/client';
+import { NotificationType, type Prisma, type ReactionKind } from '@prisma/client';
+import { reactionSelect, summarizePostReactions, summarizeReactions } from '../common/reactions';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CreateCommentDto, CreatePostDto, UpdatePostDto } from './dto/posts.dto';
@@ -17,6 +18,13 @@ const postAuthorSelect = {
   },
 } satisfies Prisma.UserSelect;
 
+function unblockedAuthor(userId: string): Prisma.UserWhereInput {
+  return {
+    blocksInitiated: { none: { blockedId: userId } },
+    blocksReceived: { none: { blockerId: userId } },
+  };
+}
+
 @Injectable()
 export class PostsService {
   constructor(
@@ -27,10 +35,7 @@ export class PostsService {
   async feed(userId: string) {
     const posts = await this.prisma.post.findMany({
       where: {
-        author: {
-          blocksInitiated: { none: { blockedId: userId } },
-          blocksReceived: { none: { blockerId: userId } },
-        },
+        author: unblockedAuthor(userId),
         OR: [
           { groupId: null },
           { group: { members: { some: { userId } } } },
@@ -40,12 +45,12 @@ export class PostsService {
         author: { select: postAuthorSelect },
         group: true,
         _count: { select: { likes: true, comments: true } },
-        likes: { where: { userId }, select: { userId: true } },
+        likes: reactionSelect,
       },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
-    return posts.map(({ likes, ...post }) => ({ ...post, likedByMe: likes.length > 0 }));
+    return posts.map((post) => summarizePostReactions(post, userId));
   }
 
   create(userId: string, dto: CreatePostDto) {
@@ -69,12 +74,10 @@ export class PostsService {
       include: {
         author: { select: postAuthorSelect },
         _count: { select: { likes: true, comments: true } },
-        likes: { where: { userId }, select: { userId: true } },
+        likes: reactionSelect,
       },
     });
-    if (!post) return null;
-    const { likes, ...result } = post;
-    return { ...result, likedByMe: likes.length > 0 };
+    return post && summarizePostReactions(post, userId);
   }
 
   async update(postId: string, userId: string, dto: UpdatePostDto) {
@@ -124,6 +127,67 @@ export class PostsService {
     return this.prisma.like.deleteMany({ where: { postId, userId } });
   }
 
+  async react(postId: string, userId: string, kind: ReactionKind | null) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, author: unblockedAuthor(userId) },
+      select: { authorId: true },
+    });
+    if (!post) throw new NotFoundException('Post not found');
+
+    const added = await this.prisma.$transaction(async (tx) => {
+      if (!kind) {
+        await tx.like.deleteMany({ where: { postId, userId } });
+        return false;
+      }
+      const result = await tx.like.createMany({ data: { postId, userId, kind }, skipDuplicates: true });
+      if (result.count === 0) {
+        await tx.like.upsert({
+          where: { postId_userId: { postId, userId } },
+          create: { postId, userId, kind },
+          update: { kind },
+        });
+      }
+      return result.count > 0;
+    });
+    if (added && post.authorId !== userId) {
+      await this.notificationsService.create(
+        post.authorId,
+        NotificationType.POST_LIKE,
+        'New reaction',
+        'Someone reacted to your post.',
+        postId,
+        { actorId: userId, pushData: { kind: 'post_like', postId } },
+      );
+    }
+    const reactions = await this.prisma.like.findMany({ where: { postId }, ...reactionSelect });
+    return summarizeReactions(reactions, userId);
+  }
+
+  async reactToComment(postId: string, commentId: string, userId: string, kind: ReactionKind | null) {
+    const comment = await this.prisma.comment.findFirst({
+      where: {
+        id: commentId,
+        postId,
+        post: { author: unblockedAuthor(userId) },
+        author: unblockedAuthor(userId),
+      },
+      select: { id: true },
+    });
+    if (!comment) throw new NotFoundException('Comment not found');
+
+    if (kind) {
+      await this.prisma.commentReaction.upsert({
+        where: { commentId_userId: { commentId, userId } },
+        create: { commentId, userId, kind },
+        update: { kind },
+      });
+    } else {
+      await this.prisma.commentReaction.deleteMany({ where: { commentId, userId } });
+    }
+    const reactions = await this.prisma.commentReaction.findMany({ where: { commentId }, ...reactionSelect });
+    return summarizeReactions(reactions, userId);
+  }
+
   async comment(postId: string, userId: string, dto: CreateCommentDto) {
     const post = await this.prisma.post.findUnique({
       where: { id: postId },
@@ -152,11 +216,12 @@ export class PostsService {
     return comment;
   }
 
-  comments(postId: string) {
-    return this.prisma.comment.findMany({
+  async comments(postId: string, userId: string) {
+    const comments = await this.prisma.comment.findMany({
       where: { postId },
-      include: { author: { select: postAuthorSelect } },
+      include: { author: { select: postAuthorSelect }, reactions: reactionSelect },
       orderBy: { createdAt: 'asc' },
     });
+    return comments.map(({ reactions, ...comment }) => ({ ...comment, ...summarizeReactions(reactions, userId) }));
   }
 }

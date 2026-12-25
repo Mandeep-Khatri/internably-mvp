@@ -12,7 +12,7 @@ type MessageNotice = {
   messageId: string;
   senderName: string;
   senderAvatarUrl?: string | null;
-  type: 'TEXT' | 'POST_SHARE' | 'PHOTO';
+  type: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF';
 };
 
 type AccessClaims = Parameters<JwtStrategy['validate']>[0] & { exp: number };

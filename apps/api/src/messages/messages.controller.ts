@@ -1,7 +1,8 @@
-import { Body, Controller, Delete, Get, Header, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { SetReactionDto } from '../common/reactions';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { CreateConversationDto, EditMessageDto, MarkConversationReadDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
+import { CreateConversationDto, EditMessageDto, MarkConversationReadDto, SendGifMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
 import { MessagesService } from './messages.service';
 
 @Controller()
@@ -60,6 +61,11 @@ export class MessagesController {
     return this.messagesService.sendPhoto(user.sub, id, dto);
   }
 
+  @Post('conversations/:id/gif-messages')
+  sendGif(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Body() dto: SendGifMessageDto) {
+    return this.messagesService.sendGif(user.sub, id, dto.gifId);
+  }
+
   @Patch('conversations/:id/messages/:messageId')
   editMessage(
     @CurrentUser() user: { sub: string },
@@ -73,6 +79,16 @@ export class MessagesController {
   @Delete('conversations/:id/messages/:messageId')
   deleteMessage(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Param('messageId') messageId: string) {
     return this.messagesService.deleteMessage(user.sub, id, messageId);
+  }
+
+  @Put('conversations/:id/messages/:messageId/reaction')
+  reaction(
+    @CurrentUser() user: { sub: string },
+    @Param('id') id: string,
+    @Param('messageId') messageId: string,
+    @Body() dto: SetReactionDto,
+  ) {
+    return this.messagesService.react(user.sub, id, messageId, dto.kind);
   }
 
   @Get('conversations/:id/messages/:messageId/photo')

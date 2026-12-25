@@ -4,6 +4,67 @@ import type { AppleAuthService } from '../auth/apple-auth.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from './users.service';
 
+describe('Profile bio updates', () => {
+  const existingBio = 'a'.repeat(301);
+  const findUnique = jest.fn().mockResolvedValue({ profile: { bio: existingBio } });
+  const update = jest.fn().mockResolvedValue({});
+  const db = { user: { findUnique }, profile: { update } };
+  const service = new UsersService(db as unknown as PrismaService, {} as AppleAuthService);
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each([undefined, existingBio])('preserves an existing long bio when saving other fields', async (bio) => {
+    await service.updateMe('member', { bio, city: 'Huntsville' });
+
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bio: undefined, city: 'Huntsville' }),
+    }));
+  });
+
+  it('accepts 300 characters including spaces and emoji', async () => {
+    const bio = 'a'.repeat(298) + ' 🎓';
+    await service.updateMe('member', { bio });
+
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ bio }),
+    }));
+  });
+
+  it('rejects edits over 300 characters before writing', async () => {
+    await expect(service.updateMe('member', { bio: existingBio + '!' }))
+      .rejects.toThrow('Bio must be 300 characters or fewer.');
+    expect(update).not.toHaveBeenCalled();
+  });
+});
+
+describe('Peer search', () => {
+  it.each(['Alabama A&M', 'Southern Company'])(
+    'matches each word in %s against saved university and company names',
+    async (query) => {
+      const findMany = jest.fn().mockResolvedValue([{ id: 'matching-peer' }]);
+      const service = new UsersService({ user: { findMany } } as unknown as PrismaService, {} as AppleAuthService);
+
+      await expect(service.search('viewer', { q: `  ${query}  ` })).resolves.toEqual([{ id: 'matching-peer' }]);
+      expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({
+          id: { not: 'viewer' },
+          isApproved: true,
+          isVerified: true,
+          blocksInitiated: { none: { blockedId: 'viewer' } },
+          blocksReceived: { none: { blockerId: 'viewer' } },
+          profile: { is: expect.objectContaining({ openToNetwork: true }) },
+          AND: query.split(' ').map((term) => ({
+            OR: expect.arrayContaining([
+              { profile: { is: { school: { is: { name: { contains: term, mode: 'insensitive' } } } } } },
+              { profile: { is: { company: { is: { name: { contains: term, mode: 'insensitive' } } } } } },
+            ]),
+          })),
+        }),
+      }));
+    },
+  );
+});
+
 describe('Profile peer lists', () => {
   const user = { findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() };
   const db = { user, $transaction: jest.fn((fn) => fn({ user })) };

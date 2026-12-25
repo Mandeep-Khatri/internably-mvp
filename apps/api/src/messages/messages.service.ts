@@ -4,7 +4,8 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { MessageType, NotificationType, Prisma } from '@prisma/client';
+import { MessageType, NotificationType, Prisma, type ReactionKind } from '@prisma/client';
+import { reactionSelect, summarizeReactions } from '../common/reactions';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EditMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
@@ -78,6 +79,7 @@ export class MessagesService {
         members: conversation.members.map(({ conversationId, userId, joinedAt, lastReadAt, user }) =>
           ({ conversationId, userId, joinedAt, lastReadAt, user })),
         photoMessagesEnabled: true,
+        gifMessagesEnabled: true,
         chatActionsEnabled: true,
         messageActionsEnabled: true,
         hasUnread: !!latest
@@ -98,6 +100,7 @@ export class MessagesService {
       id: conversation.id,
       members: conversation.members.map(({ userId, user }) => ({ userId, user })),
       photoMessagesEnabled: true,
+      gifMessagesEnabled: true,
       chatActionsEnabled: true,
       messageActionsEnabled: true,
       ...(peer && { peerLastReadAt: peer.lastReadAt }),
@@ -160,9 +163,10 @@ export class MessagesService {
   async messages(userId: string, conversationId: string) {
     const membership = await this.requireMembership(userId, conversationId);
 
-    return this.prisma.message.findMany({
+    const messages = await this.prisma.message.findMany({
       where: { conversationId, ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }) },
       include: {
+        reactions: reactionSelect,
         sender: chatUser,
         sharedPost: {
           include: {
@@ -172,6 +176,34 @@ export class MessagesService {
       },
       orderBy: { createdAt: 'asc' },
     });
+    return messages.map(({ reactions, ...message }) => ({ ...message, ...summarizeReactions(reactions, userId) }));
+  }
+
+  async react(userId: string, conversationId: string, messageId: string, kind: ReactionKind | null) {
+    const { historyClearedAt } = await this.requireMembership(userId, conversationId);
+    const peers = await this.messageAccess.messagingPeers(userId, conversationId);
+    const message = await this.prisma.message.findFirst({
+      where: {
+        id: messageId,
+        conversationId,
+        ...(historyClearedAt && { createdAt: { gt: historyClearedAt } }),
+      },
+      select: { id: true },
+    });
+    if (!message) throw new NotFoundException('Message not found');
+
+    if (kind) {
+      await this.prisma.messageReaction.upsert({
+        where: { messageId_userId: { messageId, userId } },
+        create: { messageId, userId, kind },
+        update: { kind },
+      });
+    } else {
+      await this.prisma.messageReaction.deleteMany({ where: { messageId, userId } });
+    }
+    const reactions = await this.prisma.messageReaction.findMany({ where: { messageId }, ...reactionSelect });
+    this.messagesGateway.emitMessageChanged([userId, ...peers], conversationId);
+    return summarizeReactions(reactions, userId);
   }
 
   async markRead(userId: string, conversationId: string, messageId: string) {
@@ -325,6 +357,34 @@ export class MessagesService {
         pushData: { kind: 'message', conversationId },
       })),
     ).catch(() => this.logger.warn('Could not notify photo message recipients'));
+    return message;
+  }
+
+  async sendGif(userId: string, conversationId: string, gifId: string) {
+    const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId,
+        senderId: userId,
+        type: MessageType.GIF,
+        content: 'Sent a GIF',
+        gifId,
+      },
+      include: { sender: chatUser },
+    });
+
+    this.emitNotice(peerIds, conversationId, message);
+    void this.notificationsService.createMany(
+      peerIds.map((peerId) => ({
+        userId: peerId,
+        actorId: userId,
+        type: NotificationType.MESSAGE,
+        title: 'New GIF message',
+        body: 'A connection sent you a GIF.',
+        entityId: conversationId,
+        pushData: { kind: 'message', conversationId },
+      })),
+    ).catch(() => this.logger.warn('Could not notify GIF message recipients'));
     return message;
   }
 

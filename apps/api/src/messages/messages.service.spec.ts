@@ -30,6 +30,7 @@ describe('MessagesService', () => {
       delete: jest.fn(),
     },
     messagePhoto: { findFirst: jest.fn() },
+    messageReaction: { upsert: jest.fn(), findMany: jest.fn() },
     post: { findUnique: jest.fn() },
   };
   const notifications = { createMany: jest.fn() };
@@ -67,6 +68,58 @@ describe('MessagesService', () => {
     });
     expect(gateway.emitMessageChanged).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
     expect(notifications.createMany).not.toHaveBeenCalled();
+  });
+
+  it('updates both chat participants after reacting to a visible message', async () => {
+    const cutoff = new Date('2026-12-07T12:00:00Z');
+    prisma.conversationMember.findUnique.mockResolvedValueOnce({ historyClearedAt: cutoff });
+    prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
+    prisma.connection.findUnique.mockResolvedValueOnce({ id: 'connection' });
+    prisma.block.findFirst.mockResolvedValueOnce(null);
+    prisma.message.findFirst.mockResolvedValueOnce({ id: 'message' });
+    prisma.messageReaction.findMany.mockResolvedValueOnce([{ userId: 'viewer', kind: 'LAUGH' }]);
+
+    await expect(service.react('viewer', 'thread', 'message', 'LAUGH')).resolves.toEqual({
+      myReaction: 'LAUGH',
+      reactionCounts: { LAUGH: 1 },
+    });
+    expect(prisma.message.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'message', conversationId: 'thread', createdAt: { gt: cutoff } },
+    }));
+    expect(gateway.emitMessageChanged).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
+  });
+
+  it('rejects a message reaction from a nonmember before writing it', async () => {
+    prisma.conversationMember.findUnique.mockResolvedValueOnce(null);
+
+    await expect(service.react('outsider', 'thread', 'message', 'LOVE')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.messageReaction.upsert).not.toHaveBeenCalled();
+    expect(gateway.emitMessageChanged).not.toHaveBeenCalled();
+  });
+
+  it('stores a GIF ID in the private conversation and notifies its recipient', async () => {
+    prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
+    prisma.connection.findUnique.mockResolvedValueOnce({ id: 'connection' });
+    prisma.block.findFirst.mockResolvedValueOnce(null);
+    const message = { id: 'message', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123' };
+    prisma.message.create.mockResolvedValueOnce(message);
+    notifications.createMany.mockResolvedValueOnce(undefined);
+
+    await expect(service.sendGif('viewer', 'thread', 'gif123')).resolves.toEqual(message);
+    expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: { conversationId: 'thread', senderId: 'viewer', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123' },
+    }));
+    expect(gateway.emitMessage).toHaveBeenCalledWith(['peer'], expect.objectContaining({
+      conversationId: 'thread', messageId: 'message', type: 'GIF',
+    }));
+    expect(notifications.createMany).toHaveBeenCalledWith([expect.objectContaining({ userId: 'peer', entityId: 'thread' })]);
+  });
+
+  it('rejects a GIF send when the sender is outside the conversation', async () => {
+    prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
+
+    await expect(service.sendGif('outsider', 'thread', 'gif123')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.message.create).not.toHaveBeenCalled();
   });
 
   it('rejects a blank edit or an edit after a participant blocks the sender', async () => {

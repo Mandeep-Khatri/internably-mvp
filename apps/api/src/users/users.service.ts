@@ -1,8 +1,10 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppleAuthService } from '../auth/apple-auth.service';
 import { UpdateMeDto } from './dto/users.dto';
+
+const BIO_CHARACTER_LIMIT = 300;
 
 function connectedTo(userId: string): Prisma.UserWhereInput {
   return {
@@ -55,6 +57,11 @@ export class UsersService {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
     if (!user || !user.profile) throw new NotFoundException('Profile not found');
 
+    const bio = dto.bio === user.profile.bio ? undefined : dto.bio;
+    if (typeof bio === 'string' && [...bio].length > BIO_CHARACTER_LIMIT) {
+      throw new BadRequestException(`Bio must be ${BIO_CHARACTER_LIMIT} characters or fewer.`);
+    }
+
     let schoolId: string | undefined;
     if (dto.school) {
       const school = await this.prisma.school.upsert({
@@ -82,7 +89,7 @@ export class UsersService {
         lastName: dto.lastName,
         pronouns: dto.pronouns,
         headline: dto.headline,
-        bio: dto.bio,
+        bio,
         schoolId,
         major: dto.major,
         degree: dto.degree,
@@ -152,6 +159,7 @@ export class UsersService {
         { profile: { is: { headline: { contains: term, mode: 'insensitive' } } } },
         { profile: { is: { major: { contains: term, mode: 'insensitive' } } } },
         { profile: { is: { school: { is: { name: { contains: term, mode: 'insensitive' } } } } } },
+        { profile: { is: { company: { is: { name: { contains: term, mode: 'insensitive' } } } } } },
       ],
     }));
 

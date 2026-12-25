@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { reactionSelect, summarizePostReactions } from '../common/reactions';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateGroupDto } from './dto/groups.dto';
 
@@ -79,10 +80,10 @@ export class GroupsService {
       include: {
         author: { include: { profile: true } },
         _count: { select: { likes: true, comments: true } },
-        likes: { where: { userId }, select: { userId: true } },
+        likes: reactionSelect,
       },
       orderBy: { createdAt: 'desc' },
     });
-    return posts.map(({ likes, ...post }) => ({ ...post, likedByMe: likes.length > 0 }));
+    return posts.map((post) => summarizePostReactions(post, userId));
   }
 }

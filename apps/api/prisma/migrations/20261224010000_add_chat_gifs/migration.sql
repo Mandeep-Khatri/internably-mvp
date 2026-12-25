@@ -1,0 +1,3 @@
+ALTER TYPE "MessageType" ADD VALUE 'GIF';
+
+ALTER TABLE "Message" ADD COLUMN "gifId" TEXT;

@@ -35,10 +35,18 @@ enum NotificationType {
   ADMIN_UPDATE
 }
 
+enum ReactionKind {
+  LOVE
+  LIKE
+  FIRE
+  LAUGH
+}
+
 enum MessageType {
   TEXT
   POST_SHARE
   PHOTO
+  GIF
 }
 
 enum GroupType {
@@ -84,6 +92,8 @@ model User {
   posts              Post[]
   comments           Comment[]
   likes              Like[]
+  commentReactions   CommentReaction[]
+  messageReactions   MessageReaction[]
   conversations      ConversationMember[]
   messages           Message[]
   notifications      Notification[]       @relation("NotificationRecipient")
@@ -300,17 +310,30 @@ model Comment {
 
   post        Post      @relation(fields: [postId], references: [id], onDelete: Cascade)
   author      User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  reactions   CommentReaction[]
 }
 
 model Like {
   postId      String
   userId      String
+  kind        ReactionKind @default(LIKE)
   createdAt   DateTime @default(now())
 
   post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
   user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([postId, userId])
+}
+
+model CommentReaction {
+  commentId String
+  userId    String
+  kind      ReactionKind
+  comment   Comment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, userId])
+  @@index([userId])
 }
 
 model ConnectionRequest {
@@ -380,6 +403,7 @@ model Message {
   type           MessageType  @default(TEXT)
   content        String
   sharedPostId   String?
+  gifId          String?
   createdAt      DateTime     @default(now())
   readAt         DateTime?
   editedAt       DateTime?
@@ -388,8 +412,20 @@ model Message {
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
   sharedPost     Post?        @relation(fields: [sharedPostId], references: [id], onDelete: SetNull)
   photo          MessagePhoto?
+  reactions      MessageReaction[]
 
   @@index([sharedPostId])
+}
+
+model MessageReaction {
+  messageId String
+  userId    String
+  kind      ReactionKind
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId])
 }
 
 model MessagePhoto {

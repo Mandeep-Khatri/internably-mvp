@@ -2,12 +2,16 @@ import { Body, Controller, DefaultValuePipe, Delete, Get, Param, ParseBoolPipe, 
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { UsersService } from './users.service';
+import { CompanyLogoService } from './company-logo.service';
 import { UpdateMeDto } from './dto/users.dto';
 
 @Controller('users')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
-  constructor(private readonly usersService: UsersService) {}
+  constructor(
+    private readonly usersService: UsersService,
+    private readonly companyLogos: CompanyLogoService,
+  ) {}
 
   @Get('me')
   me(@CurrentUser() user: { sub: string }) {
@@ -44,6 +48,11 @@ export class UsersController {
     @Query('mutual', new DefaultValuePipe(false), ParseBoolPipe) mutual: boolean,
   ) {
     return this.usersService.profilePeers(user.sub, id, mutual);
+  }
+
+  @Get('companies/:id/logo')
+  async companyLogo(@Param('id') companyId: string) {
+    return { logo: await this.companyLogos.forCompany(companyId) };
   }
 
   @Get(':id')

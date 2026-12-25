@@ -16,7 +16,10 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing, typography } from '@internably/ui/src';
 import { api } from '@/api/client';
-import { previewReaction, ReactionButton, useSetReaction, type ReactionSummary } from '../shared/Reactions';
+import {
+  previewReaction, ReactionButton, ReactionOverlay, useSetReaction,
+  type ReactionKind, type ReactionPickerAnchor, type ReactionSummary,
+} from '../shared/Reactions';
 
 export type CommentAuthor = {
   username?: string | null;
@@ -41,6 +44,14 @@ type Props = {
   onClose: () => void;
 };
 
+type SelectReaction = (kind: ReactionKind | null) => void;
+type CommentReactionPicker = {
+  commentId: string;
+  anchor: ReactionPickerAnchor;
+  viewport: { width: number; height: number };
+  onSelect: SelectReaction;
+};
+
 function authorName(author?: CommentAuthor | null) {
   const profile = author?.profile;
   return [profile?.firstName?.trim(), profile?.lastName?.trim()].filter(Boolean).join(' ')
@@ -61,7 +72,14 @@ function commentDate(timestamp?: string) {
       });
 }
 
-function CommentReaction({ postId, comment }: { postId: string; comment: PostComment }) {
+function CommentReaction({
+  postId, comment, expanded, onOpenPicker,
+}: {
+  postId: string;
+  comment: PostComment;
+  expanded: boolean;
+  onOpenPicker: (trigger: View, onSelect: SelectReaction) => void;
+}) {
   const client = useQueryClient();
   const mutation = useSetReaction(`/posts/${postId}/comments/${comment.id}/reaction`, (summary) => {
     client.setQueryData<PostComment[]>(['post-comments', postId], (comments) =>
@@ -72,13 +90,17 @@ function CommentReaction({ postId, comment }: { postId: string; comment: PostCom
     <ReactionButton
       summary={mutation.isPending ? previewReaction(summary, mutation.variables ?? null) : summary}
       busy={mutation.isPending}
+      expanded={expanded}
       onSelect={mutation.mutate}
+      onOpenPicker={(trigger) => onOpenPicker(trigger, mutation.mutate)}
     />
   );
 }
 
 export default function CommentsSheet({ postId, author, onClose }: Props) {
   const [draft, setDraft] = useState('');
+  const [reactionPicker, setReactionPicker] = useState<CommentReactionPicker>();
+  const reactionRoot = useRef<View>(null);
   const listRef = useRef<FlatList<PostComment>>(null);
   const shouldScrollToComment = useRef(false);
   const queryClient = useQueryClient();
@@ -107,117 +129,166 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
 
   const content = draft.trim();
   const canPost = Boolean(content) && !publish.isPending;
+  const reactionComment = reactionPicker && comments.data?.find((item) => item.id === reactionPicker.commentId);
+
+  function openReactionPicker(commentId: string, trigger: View, onSelect: SelectReaction) {
+    const root = reactionRoot.current;
+    if (!root) return;
+    // Measure in window coordinates so a scrolled comment anchors at its visible position.
+    root.measureInWindow((rootLeft, rootTop, rootWidth, rootHeight) => {
+      if (rootWidth <= 0 || rootHeight <= 0) return;
+      trigger.measureInWindow((x, y, width, height) => {
+        if (width <= 0 || height <= 0) return;
+        const top = y - rootTop;
+        setReactionPicker({
+          commentId,
+          anchor: { left: x - rootLeft, top, bottom: top + height },
+          viewport: { width: rootWidth, height: rootHeight },
+          onSelect,
+        });
+      });
+    });
+  }
+
+  function closeReactionPicker() {
+    setReactionPicker(undefined);
+  }
 
   return (
-    <Modal animationType="slide" transparent visible onRequestClose={onClose}>
+    <Modal animationType="slide" transparent visible onRequestClose={reactionComment ? closeReactionPicker : onClose}>
       <SafeAreaProvider>
-        <KeyboardAvoidingView style={styles.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
-            <SafeAreaView style={styles.sheet} edges={['bottom']} accessibilityViewIsModal onAccessibilityEscape={onClose}>
-              <View style={styles.handle} />
-              <View style={styles.header}>
-                <Text accessibilityRole="header" style={styles.title}>Comments</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="Close comments" onPress={onClose} style={styles.close}>
-                  <Feather name="x" size={22} color={colors.text} />
-                </Pressable>
-              </View>
-
-              <FlatList
-                ref={listRef}
-                data={comments.data ?? []}
-                keyExtractor={(item) => item.id}
-                style={styles.list}
-                contentContainerStyle={styles.listContent}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-                onContentSizeChange={() => {
-                  if (!shouldScrollToComment.current) return;
-                  shouldScrollToComment.current = false;
-                  listRef.current?.scrollToEnd({ animated: true });
-                }}
-                ItemSeparatorComponent={() => <View style={styles.separator} />}
-                renderItem={({ item }) => {
-                  const name = authorName(item.author);
-                  const profile = item.author?.profile;
-                  const date = commentDate(item.createdAt);
-                  return (
-                    <View style={styles.comment}>
-                      <Avatar name={name} uri={profile?.avatarUrl} size={36} />
-                      <View style={styles.commentCopy}>
-                        <View style={styles.commentMeta}>
-                          <Text style={styles.author}>{name}</Text>
-                          {!!date && <Text style={styles.date}>{date}</Text>}
-                        </View>
-                        {!!profile?.headline && <Text numberOfLines={1} style={styles.headline}>{profile.headline}</Text>}
-                        <Text style={styles.commentText}>{item.content}</Text>
-                        <CommentReaction postId={postId} comment={item} />
-                      </View>
-                    </View>
-                  );
-                }}
-                ListEmptyComponent={
-                  <View style={styles.empty}>
-                    {comments.isLoading ? (
-                      <ActivityIndicator accessibilityLabel="Loading comments" color={colors.primary} />
-                    ) : comments.isError ? (
-                      <>
-                        <Text style={styles.emptyTitle}>Couldn’t load comments</Text>
-                        <Pressable accessibilityRole="button" style={styles.retry} onPress={() => void comments.refetch()}>
-                          <Text style={styles.retryText}>Try again</Text>
-                        </Pressable>
-                      </>
-                    ) : (
-                      <>
-                        <Text style={styles.emptyTitle}>No comments yet</Text>
-                        <Text style={styles.emptyText}>Start the conversation below.</Text>
-                      </>
-                    )}
-                  </View>
-                }
-              />
-
-              <View style={styles.composer}>
-                {publish.isError && (
-                  <Text accessibilityRole="alert" style={styles.error}>Couldn’t post your comment. Please try again.</Text>
-                )}
-                <View style={styles.composerRow}>
-                  <Avatar name={author ? authorName(author) : 'Your profile'} uri={author?.profile?.avatarUrl} size={34} />
-                  <TextInput
-                    accessibilityLabel="Add a comment"
-                    placeholder="Add a comment…"
-                    placeholderTextColor={colors.muted}
-                    style={styles.input}
-                    value={draft}
-                    onChangeText={setDraft}
-                    editable={!publish.isPending}
-                    multiline
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Post comment"
-                    accessibilityState={{ disabled: !canPost, busy: publish.isPending }}
-                    disabled={!canPost}
-                    onPress={() => { if (canPost) publish.mutate(content); }}
-                    style={({ pressed }) => [styles.submit, !canPost && styles.submitDisabled, pressed && styles.submitPressed]}
-                  >
-                    {publish.isPending ? (
-                      <ActivityIndicator size="small" color={colors.muted} />
-                    ) : (
-                      <Text style={[styles.submitText, !canPost && styles.submitTextDisabled]}>Post</Text>
-                    )}
+        <View ref={reactionRoot} collapsable={false} style={styles.reactionRoot} onLayout={closeReactionPicker}>
+          <KeyboardAvoidingView
+            style={styles.overlay}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            accessibilityElementsHidden={!!reactionComment}
+            importantForAccessibility={reactionComment ? 'no-hide-descendants' : 'auto'}
+          >
+            <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
+              <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
+              <SafeAreaView style={styles.sheet} edges={['bottom']} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+                <View style={styles.handle} />
+                <View style={styles.header}>
+                  <Text accessibilityRole="header" style={styles.title}>Comments</Text>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Close comments" onPress={onClose} style={styles.close}>
+                    <Feather name="x" size={22} color={colors.text} />
                   </Pressable>
                 </View>
-              </View>
+
+                <FlatList
+                  ref={listRef}
+                  data={comments.data ?? []}
+                  keyExtractor={(item) => item.id}
+                  style={styles.list}
+                  contentContainerStyle={styles.listContent}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                  onContentSizeChange={() => {
+                    if (!shouldScrollToComment.current) return;
+                    shouldScrollToComment.current = false;
+                    listRef.current?.scrollToEnd({ animated: true });
+                  }}
+                  ItemSeparatorComponent={() => <View style={styles.separator} />}
+                  renderItem={({ item }) => {
+                    const name = authorName(item.author);
+                    const profile = item.author?.profile;
+                    const date = commentDate(item.createdAt);
+                    return (
+                      <View style={styles.comment}>
+                        <Avatar name={name} uri={profile?.avatarUrl} size={36} />
+                        <View style={styles.commentCopy}>
+                          <View style={styles.commentMeta}>
+                            <Text style={styles.author}>{name}</Text>
+                            {!!date && <Text style={styles.date}>{date}</Text>}
+                          </View>
+                          {!!profile?.headline && <Text numberOfLines={1} style={styles.headline}>{profile.headline}</Text>}
+                          <Text style={styles.commentText}>{item.content}</Text>
+                          <CommentReaction
+                            postId={postId}
+                            comment={item}
+                            expanded={reactionComment?.id === item.id}
+                            onOpenPicker={(trigger, onSelect) => openReactionPicker(item.id, trigger, onSelect)}
+                          />
+                        </View>
+                      </View>
+                    );
+                  }}
+                  ListEmptyComponent={
+                    <View style={styles.empty}>
+                      {comments.isLoading ? (
+                        <ActivityIndicator accessibilityLabel="Loading comments" color={colors.primary} />
+                      ) : comments.isError ? (
+                        <>
+                          <Text style={styles.emptyTitle}>Couldn’t load comments</Text>
+                          <Pressable accessibilityRole="button" style={styles.retry} onPress={() => void comments.refetch()}>
+                            <Text style={styles.retryText}>Try again</Text>
+                          </Pressable>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={styles.emptyTitle}>No comments yet</Text>
+                          <Text style={styles.emptyText}>Start the conversation below.</Text>
+                        </>
+                      )}
+                    </View>
+                  }
+                />
+
+                <View style={styles.composer}>
+                  {publish.isError && (
+                    <Text accessibilityRole="alert" style={styles.error}>Couldn’t post your comment. Please try again.</Text>
+                  )}
+                  <View style={styles.composerRow}>
+                    <Avatar name={author ? authorName(author) : 'Your profile'} uri={author?.profile?.avatarUrl} size={34} />
+                    <TextInput
+                      accessibilityLabel="Add a comment"
+                      placeholder="Add a comment…"
+                      placeholderTextColor={colors.muted}
+                      style={styles.input}
+                      value={draft}
+                      onChangeText={setDraft}
+                      editable={!publish.isPending}
+                      multiline
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Post comment"
+                      accessibilityState={{ disabled: !canPost, busy: publish.isPending }}
+                      disabled={!canPost}
+                      onPress={() => { if (canPost) publish.mutate(content); }}
+                      style={({ pressed }) => [styles.submit, !canPost && styles.submitDisabled, pressed && styles.submitPressed]}
+                    >
+                      {publish.isPending ? (
+                        <ActivityIndicator size="small" color={colors.muted} />
+                      ) : (
+                        <Text style={[styles.submitText, !canPost && styles.submitTextDisabled]}>Post</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                </View>
+              </SafeAreaView>
             </SafeAreaView>
-          </SafeAreaView>
-        </KeyboardAvoidingView>
+          </KeyboardAvoidingView>
+          {reactionPicker && reactionComment && (
+            <ReactionOverlay
+              anchor={reactionPicker.anchor}
+              viewport={reactionPicker.viewport}
+              selected={reactionComment.myReaction}
+              onClose={closeReactionPicker}
+              onSelect={(kind) => {
+                closeReactionPicker();
+                reactionPicker.onSelect(kind);
+              }}
+            />
+          )}
+        </View>
       </SafeAreaProvider>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
+  reactionRoot: { flex: 1 },
   overlay: { flex: 1, backgroundColor: 'rgba(22, 24, 19, 0.32)' },
   frame: { flex: 1, justifyContent: 'flex-end' },
   sheet: {

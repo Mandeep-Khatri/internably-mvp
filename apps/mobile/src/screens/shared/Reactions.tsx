@@ -45,11 +45,9 @@ export function previewReaction(summary: ReactionSummary, kind: ReactionKind | n
   return { myReaction: kind, reactionCounts };
 }
 
-function ReactionPicker({
-  selected, disabled, onSelect, singleRow = false,
-}: ReactionPickerProps & { singleRow?: boolean }) {
+function ReactionPicker({ selected, disabled, onSelect }: ReactionPickerProps) {
   return (
-    <View style={[styles.picker, singleRow && styles.pickerRow]} accessibilityLabel="Choose a reaction">
+    <View style={styles.picker} accessibilityLabel="Choose a reaction">
       {kinds.map((kind) => (
         <Pressable
           key={kind}
@@ -58,7 +56,7 @@ function ReactionPicker({
           accessibilityState={{ selected: kind === selected, disabled }}
           disabled={disabled}
           onPress={() => onSelect(kind === selected ? null : kind)}
-          style={[styles.choice, singleRow && styles.popupChoice, kind === selected && styles.selected]}
+          style={[styles.choice, kind === selected && styles.selected]}
         >
           <Text style={styles.emoji}>{REACTIONS[kind].emoji}</Text>
         </Pressable>
@@ -67,10 +65,17 @@ function ReactionPicker({
   );
 }
 
-export function ReactionPopup({
-  anchor, onClose, ...pickerProps
-}: ReactionPickerProps & { anchor: ReactionPickerAnchor; onClose: () => void }) {
-  const { width, height } = useWindowDimensions();
+type ReactionOverlayProps = ReactionPickerProps & {
+  anchor: ReactionPickerAnchor;
+  viewport?: { width: number; height: number };
+  onClose: () => void;
+};
+
+export function ReactionOverlay({
+  anchor, viewport, onClose, ...pickerProps
+}: ReactionOverlayProps) {
+  const windowSize = useWindowDimensions();
+  const { width, height } = viewport ?? windowSize;
   const insets = useSafeAreaInsets();
   const leftEdge = insets.left + spacing.sm;
   const rightEdge = width - insets.right - spacing.sm;
@@ -85,18 +90,24 @@ export function ReactionPopup({
   const left = Math.max(leftEdge, Math.min(alignedLeft, rightEdge - popupWidth));
 
   return (
-    <Modal transparent onRequestClose={onClose}>
-      <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={onClose}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          accessibilityRole="button"
-          accessibilityLabel="Close reaction picker"
-          onPress={onClose}
-        />
-        <View style={[styles.popup, { left, top, width: popupWidth }]}>
-          <ReactionPicker {...pickerProps} singleRow />
-        </View>
+    <View style={StyleSheet.absoluteFill} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        accessibilityRole="button"
+        accessibilityLabel="Close reaction picker"
+        onPress={onClose}
+      />
+      <View style={[styles.popup, { left, top, width: popupWidth }]}>
+        <ReactionPicker {...pickerProps} />
       </View>
+    </View>
+  );
+}
+
+export function ReactionPopup(props: ReactionOverlayProps) {
+  return (
+    <Modal transparent onRequestClose={props.onClose}>
+      <ReactionOverlay {...props} />
     </Modal>
   );
 }
@@ -152,64 +163,55 @@ export function ReactionCounts({ summary, inBubble = false }: { summary: Partial
 }
 
 export function ReactionButton({
-  summary, busy, onSelect,
+  summary, busy, expanded, onSelect, onOpenPicker,
 }: {
   summary: ReactionSummary;
   busy: boolean;
+  expanded: boolean;
   onSelect: (kind: ReactionKind | null) => void;
+  onOpenPicker: (trigger: View) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<View>(null);
   const quickReactionLabel = summary.myReaction
     ? `Remove ${REACTIONS[summary.myReaction].label} reaction`
     : 'React with Like';
 
-  function togglePicker() {
-    setExpanded((open) => !open);
-  }
-
-  function selectReaction(kind: ReactionKind | null) {
-    setExpanded(false);
-    onSelect(kind);
+  function openPicker() {
+    if (trigger.current) onOpenPicker(trigger.current);
   }
 
   return (
-    <View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={quickReactionLabel}
-        accessibilityHint="Press and hold to choose an emoji"
-        accessibilityState={{ selected: !!summary.myReaction, disabled: busy, expanded }}
-        accessibilityActions={[{ name: 'longpress', label: 'Choose reaction' }]}
-        onAccessibilityAction={togglePicker}
-        disabled={busy}
-        onLongPress={togglePicker}
-        onPress={() => selectReaction(summary.myReaction ? null : 'LIKE')}
-        style={styles.button}
-      >
-        {!summary.reactionCounts.LIKE && !summary.myReaction && <Feather name="thumbs-up" size={19} color={colors.muted} />}
-        <ReactionCounts summary={summary} />
-      </Pressable>
-      {expanded && (
-        <ReactionPicker selected={summary.myReaction} disabled={busy} onSelect={selectReaction} />
-      )}
-    </View>
+    <Pressable
+      ref={trigger}
+      collapsable={false}
+      accessibilityRole="button"
+      accessibilityLabel={quickReactionLabel}
+      accessibilityHint="Press and hold to choose an emoji"
+      accessibilityState={{ selected: !!summary.myReaction, disabled: busy, expanded }}
+      accessibilityActions={[{ name: 'longpress', label: 'Choose reaction' }]}
+      onAccessibilityAction={openPicker}
+      disabled={busy}
+      onLongPress={openPicker}
+      onPress={() => onSelect(summary.myReaction ? null : 'LIKE')}
+      style={styles.button}
+    >
+      {!summary.reactionCounts.LIKE && !summary.myReaction && <Feather name="thumbs-up" size={19} color={colors.muted} />}
+      <ReactionCounts summary={summary} />
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  picker: { flexDirection: 'row', flexWrap: 'wrap', alignSelf: 'flex-start', borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surface },
-  choice: { width: choiceSize, minHeight: choiceSize, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md },
   popup: { position: 'absolute' },
-  pickerRow: {
-    alignSelf: 'stretch',
-    flexWrap: 'nowrap',
-    borderWidth: 0,
+  picker: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
     borderRadius: radius.pill,
     padding: popupPadding,
     elevation: 4,
     boxShadow: '0 2px 10px rgba(0, 0, 0, 0.18)',
   },
-  popupChoice: { flex: 1, width: undefined, borderRadius: radius.pill },
+  choice: { flex: 1, minHeight: choiceSize, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill },
   selected: { backgroundColor: '#DDF0DF' },
   emoji: { fontSize: 19 },
   button: { minWidth: 44, minHeight: 44, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.xs },

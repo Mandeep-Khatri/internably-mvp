@@ -37,7 +37,6 @@ type MeResponse = {
 };
 
 const profileColors = {
-  background: '#F7F8FA',
   border: '#E5E9E7',
   cover: '#DCECE3',
   green: '#0B732A',
@@ -292,7 +291,6 @@ export default function ProfileScreen() {
         data={[]}
         renderItem={() => null}
         keyExtractor={(_, i) => `${i}`}
-        style={styles.profileScroll}
         contentContainerStyle={styles.content}
         alwaysBounceVertical
         refreshControl={
@@ -564,7 +562,6 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '600',
   },
-  profileScroll: { backgroundColor: profileColors.background },
   content: {
     alignSelf: 'center',
     width: '100%',

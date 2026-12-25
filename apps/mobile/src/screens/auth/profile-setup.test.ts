@@ -8,12 +8,13 @@ describe('Profile setup routing', () => {
   });
 
   it('takes returning users to Home even if they left the optional fields blank', () => {
-    const data = { id: 'returning-account', profile: { headline: '', bio: '', school: null, graduationYear: 2027 } };
+    const data = { id: 'returning-account', profile: { headline: '', bio: '', school: null, graduationYear: null, setupCompleted: true } };
     expect(profileSetupRoute(true, { status: 'success', data })).toBe('home');
   });
 
   it('preserves older completed profiles while ignoring blank text', () => {
     expect(hasCompletedProfileSetup({ major: 'Computer Science' })).toBe(true);
+    expect(hasCompletedProfileSetup({ graduationYear: 2027 })).toBe(true);
     expect(hasCompletedProfileSetup({ headline: '  ', bio: '', graduationYear: null })).toBe(false);
   });
 

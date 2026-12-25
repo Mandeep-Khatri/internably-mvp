@@ -5,6 +5,7 @@ import React from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar, colors, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ProfilePeer } from '@/api/resources';
+import { profileDisplayName } from '@/lib/profile-fields';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type Connection = { userAId: string; userBId: string; userA?: ProfilePeer; userB?: ProfilePeer };
@@ -68,18 +69,20 @@ export default function PeersScreen() {
         refreshing={refreshing}
         onRefresh={refreshPeers}
         renderItem={({ item }) => {
-          const name = [item.profile?.firstName, item.profile?.lastName].map((part) => part?.trim()).filter(Boolean).join(' ')
-            || item.username || 'Internably Member';
+          const username = item.username?.trim();
+          const name = profileDisplayName(item.profile, username);
+          const subtitle = item.profile?.headline?.trim() || (username && name !== username ? `@${username}` : '');
           return (
             <Pressable
               accessibilityRole="link"
+              accessibilityLabel={name || 'Open peer profile'}
               style={styles.row}
               onPress={() => router.push(item.id === meId ? '/(tabs)/profile' : `/profile/${item.id}`)}
             >
               <Avatar name={name} uri={item.profile?.avatarUrl} size={48} />
               <View style={styles.details}>
-                <Text style={styles.name}>{name}</Text>
-                <Text style={styles.note}>{item.profile?.headline || (item.username ? `@${item.username}` : 'Student member')}</Text>
+                {!!name && <Text style={styles.name}>{name}</Text>}
+                {!!subtitle && <Text style={styles.note}>{subtitle}</Text>}
               </View>
             </Pressable>
           );

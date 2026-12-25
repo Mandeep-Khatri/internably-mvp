@@ -5,6 +5,7 @@ import React from 'react';
 import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar, colors, spacing } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
+import { profileDisplayName } from '@/lib/profile-fields';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type BlockedUser = {
@@ -21,12 +22,6 @@ type BlockedUser = {
     } | null;
   };
 };
-
-function displayName(item: BlockedUser) {
-  const first = item.blocked.profile?.firstName?.trim() ?? '';
-  const last = item.blocked.profile?.lastName?.trim() ?? '';
-  return `${first} ${last}`.trim() || item.blocked.username || 'Internably Member';
-}
 
 export default function BlockedUsersScreen() {
   const queryClient = useQueryClient();
@@ -49,9 +44,9 @@ export default function BlockedUsersScreen() {
     },
   });
 
-  function confirmUnblock(item: BlockedUser) {
+  function confirmUnblock(item: BlockedUser, name: string) {
     Alert.alert(
-      `Unblock ${displayName(item)}?`,
+      name ? `Unblock ${name}?` : 'Unblock this account?',
       'They may be able to find and connect with you again.',
       [
         { text: 'Cancel', style: 'cancel' },
@@ -92,29 +87,26 @@ export default function BlockedUsersScreen() {
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => {
+            const username = item.blocked.username?.trim();
+            const name = profileDisplayName(item.blocked.profile, username);
+            const subtitle = username && name !== username ? `@${username}` : item.blocked.profile?.headline?.trim();
             const isUnblocking =
               unblockMutation.isPending && unblockMutation.variables === item.blockedId;
             return (
               <View style={styles.userRow}>
                 <Avatar
-                  name={displayName(item)}
+                  name={name}
                   uri={item.blocked.profile?.avatarUrl}
                   size={50}
                 />
                 <View style={styles.userCopy}>
-                  <Text numberOfLines={1} style={styles.userName}>
-                    {displayName(item)}
-                  </Text>
-                  <Text numberOfLines={1} style={styles.userMeta}>
-                    {item.blocked.username
-                      ? `@${item.blocked.username}`
-                      : item.blocked.profile?.headline || 'Internably member'}
-                  </Text>
+                  {!!name && <Text numberOfLines={1} style={styles.userName}>{name}</Text>}
+                  {!!subtitle && <Text numberOfLines={1} style={styles.userMeta}>{subtitle}</Text>}
                 </View>
                 <Pressable
                   accessibilityRole="button"
                   disabled={isUnblocking}
-                  onPress={() => confirmUnblock(item)}
+                  onPress={() => confirmUnblock(item, name)}
                   style={[styles.unblockButton, isUnblocking && styles.disabled]}
                 >
                   <Text style={styles.unblockText}>

@@ -10,7 +10,7 @@ import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, takeChatPhoto, type
 import { ResourcesApi } from '@/api/resources';
 import ReportModal from '../shared/ReportModal';
 import ScreenContainer from '../shared/ScreenContainer';
-import { ReactionCounts, useSetReaction, type ReactionSummary } from '../shared/Reactions';
+import { ReactionCounts, ReactionPopup, setReaction, type ReactionKind, type ReactionPickerAnchor, type ReactionSummary } from '../shared/Reactions';
 import { useLiveMessages } from './LiveMessages';
 import { useChatTyping } from './useChatTyping';
 import ChatPhotoBubble from './ChatPhotoBubble';
@@ -95,6 +95,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const [pickerError, setPickerError] = useState('');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage>();
+  const [reactionPicker, setReactionPicker] = useState<{ messageId: string; anchor: ReactionPickerAnchor }>();
   const [headerHeight, setHeaderHeight] = useState(56);
   const [reportTarget, setReportTarget] = useState<{ type: 'user'; id: string; label?: string } | null>(null);
   const [visiblePhotos, setVisiblePhotos] = useState<Set<string>>(() => new Set());
@@ -122,6 +123,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const visible = focused && foreground;
   const { isPeerTyping, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
   const list = useRef<FlatList<ChatMessage>>(null);
+  const messageBubbles = useRef(new Map<string, View>());
   const qc = useQueryClient();
   const queryKey = ['messages', conversationId];
   const me = useQuery<{ id: string }>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
@@ -205,12 +207,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     },
     onSettled: refreshMessages,
   });
-  const reactToMessage = useSetReaction(`/conversations/${conversationId}/messages/${selectedMessage?.id}/reaction`, (summary) => {
-    qc.setQueryData<ChatMessage[]>(queryKey, (current) =>
-      current?.map((message) => message.id === selectedMessage?.id ? { ...message, ...summary } : message));
-    setSelectedMessage(undefined);
+  const reactToMessage = useMutation({
+    mutationFn: ({ messageId, kind }: { messageId: string; kind: ReactionKind | null }) =>
+      setReaction(`/conversations/${conversationId}/messages/${messageId}/reaction`, kind),
+    onSuccess: (summary, { messageId }) => {
+      qc.setQueryData<ChatMessage[]>(queryKey, (current) =>
+        current?.map((message) => message.id === messageId ? { ...message, ...summary } : message));
+    },
+    onError: () => Alert.alert('Couldn’t update reaction', 'Please try again.'),
   });
-  const messageActionPending = editMessage.isPending || deleteMessage.isPending || reactToMessage.isPending;
+  const messageActionPending = editMessage.isPending || deleteMessage.isPending;
 
   useEffect(() => {
     if (!optionsOpen && !photoOptionsOpen) return;
@@ -227,7 +233,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const viewedIncoming = newestVisibleIncoming(newestFirst, meId, visibleMessageIds);
   const viewedId = viewedIncoming?.id;
   const viewedAt = viewedIncoming?.createdAt;
-  const canMarkRead = visible && !gifPickerOpen && !optionsOpen && !selectedMessage && !reportTarget && !pickingPhoto && !deleteMutation.isPending;
+  const reactionMessage = reactionPicker && query.data?.find((message) => message.id === reactionPicker.messageId);
+  const canMarkRead = visible && !gifPickerOpen && !optionsOpen && !selectedMessage && !reactionMessage && !reportTarget && !pickingPhoto && !deleteMutation.isPending;
   useEffect(() => {
     const sentAt = viewedAt ? Date.parse(viewedAt) : NaN;
     if (canMarkRead && conversationId && viewedId && sentAt > lastMarkedReadAt.current) {
@@ -270,6 +277,17 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     editMessage.reset();
     deleteMessage.reset();
     setSelectedMessage(message);
+  }
+
+  function openReactionPicker(messageId: string, mine: boolean) {
+    messageBubbles.current.get(messageId)?.measureInWindow((left, top, width, height) => {
+      if (width > 0 && height > 0) {
+        setReactionPicker({
+          messageId,
+          anchor: { left, top, bottom: top + height, right: mine ? left + width : undefined },
+        });
+      }
+    });
   }
 
   async function pickPhoto(source: 'camera' | 'library') {
@@ -342,10 +360,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           renderItem={({ item, index }) => {
             const authorId = senderId(item);
             const mine = Boolean(meId && authorId === meId);
-            const canManageMessage = mine && supportsMessageActions;
-            const textMessage = item.type == null || item.type === 'TEXT';
-            const textActions = canManageMessage && textMessage;
-            const openOptions = () => openMessageActions(item);
+            const showReactions = () => openReactionPicker(item.id, mine);
+            const tapToReact = item.type !== 'PHOTO' && !(item.type === 'POST_SHARE' && item.sharedPost);
             const date = readDate(item.createdAt);
             const older = newestFirst[index + 1];
             const olderDate = readDate(older?.createdAt);
@@ -373,22 +389,27 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   )}
                   <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
                     <Pressable
+                      ref={(bubble) => {
+                        if (bubble) messageBubbles.current.set(item.id, bubble);
+                        else messageBubbles.current.delete(item.id);
+                      }}
+                      collapsable={false}
                       style={[styles.bubble, mine ? styles.outgoingBubble : styles.incomingBubble, item.type === 'POST_SHARE' && styles.shareBubble]}
-                      accessibilityRole={textMessage ? 'button' : undefined}
-                      accessibilityHint={textMessage ? 'Press and hold to react' : undefined}
-                      accessibilityActions={textMessage ? [{ name: 'longpress', label: 'Message options' }] : undefined}
-                      onAccessibilityAction={textMessage ? openOptions : undefined}
-                      onPress={textActions ? openOptions : undefined}
-                      onLongPress={openOptions}
+                      accessibilityRole={tapToReact ? 'button' : undefined}
+                      accessibilityHint={tapToReact ? 'Choose a reaction' : undefined}
+                      onPress={tapToReact ? showReactions : undefined}
+                      onLongPress={showReactions}
                     >
                       {item.type === 'POST_SHARE' ? (
                         sharedPost ? (
                           <Pressable
                             style={styles.sharedPost}
                             onPress={() => router.push('/posts/' + sharedPost.id)}
-                            onLongPress={openOptions}
+                            onLongPress={showReactions}
                             accessibilityRole="button"
                             accessibilityLabel="Open shared post"
+                            accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
+                            onAccessibilityAction={showReactions}
                           >
                             {!!sharedPost.imageUrl && (
                               <Image source={{ uri: sharedPost.imageUrl }} style={styles.sharedPostImage} />
@@ -405,11 +426,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         )
                       ) : item.type === 'PHOTO' ? (
                         <>
-                          <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} onLongPress={openOptions} />
+                          <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} onLongPress={showReactions} />
                           {!!item.content && <Text style={[styles.body, styles.photoCaption]}>{item.content}</Text>}
                         </>
                       ) : item.type === 'GIF' ? (
-                        <ChatGifBubble key={item.gifId} gifId={item.gifId} visible={visible && visibleGifs.has(item.id)} />
+                        <ChatGifBubble
+                          key={item.gifId}
+                          gifId={item.gifId}
+                          visible={visible && visibleGifs.has(item.id)}
+                          onLongPress={showReactions}
+                        />
                       ) : <Text style={styles.body}>{item.content}</Text>}
                       <ReactionCounts summary={item} inBubble />
                     </Pressable>
@@ -421,11 +447,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </Text>
                       )}
                       {receipt && <MessageReadStatus status={receipt} />}
-                      {!textMessage && (
-                        <Pressable accessibilityRole="button" accessibilityLabel="Message options" hitSlop={10} onPress={openOptions}>
-                          <Feather name="more-horizontal" size={16} color={colors.muted} />
-                        </Pressable>
-                      )}
+                      <Pressable accessibilityRole="button" accessibilityLabel="Message options" hitSlop={8} onPress={() => openMessageActions(item)}>
+                        <Feather name="more-horizontal" size={16} color={colors.muted} />
+                      </Pressable>
                     </View>
                   </View>
                 </View>
@@ -576,14 +600,24 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       {gifPickerOpen && (
         <ChatGifPicker sending={sendGif.isPending} sendFailed={sendGif.isError} onSend={sendGif.mutate} onClose={() => setGifPickerOpen(false)} />
       )}
+      {reactionPicker && reactionMessage && (
+        <ReactionPopup
+          anchor={reactionPicker.anchor}
+          selected={reactionMessage.myReaction}
+          disabled={reactToMessage.isPending}
+          onSelect={(kind) => {
+            setReactionPicker(undefined);
+            reactToMessage.mutate({ messageId: reactionMessage.id, kind });
+          }}
+          onClose={() => setReactionPicker(undefined)}
+        />
+      )}
       {selectedMessage && (
         <MessageActionsModal
           key={selectedMessage.id}
           initialContent={selectedMessage.content}
           canEdit={supportsMessageActions && senderId(selectedMessage) === meId && (selectedMessage.type == null || selectedMessage.type === 'TEXT')}
           canDelete={supportsMessageActions && senderId(selectedMessage) === meId}
-          reaction={query.data?.find((message) => message.id === selectedMessage.id)?.myReaction}
-          onReact={reactToMessage.mutate}
           busy={messageActionPending}
           failed={editMessage.isError || deleteMessage.isError}
           onSave={(text) => editMessage.mutate({ id: selectedMessage.id, text })}

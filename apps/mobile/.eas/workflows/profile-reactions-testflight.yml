@@ -1,0 +1,21 @@
+name: Internably Profile and Reactions for TestFlight
+on:
+  push:
+    branches:
+      - release/internably-1.0.1-profile-reactions-ios
+    paths:
+      - apps/mobile/.eas/workflows/profile-reactions-testflight.yml
+jobs:
+  build_ios:
+    name: Build iOS
+    type: build
+    params:
+      platform: ios
+      profile: production
+  submit_ios:
+    name: Upload iOS build to TestFlight
+    needs: [build_ios]
+    type: submit
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
+      profile: production

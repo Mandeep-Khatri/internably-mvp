@@ -8,7 +8,7 @@ import { getChatPhoto } from '@/api/chat-photos';
 const PREVIEW_WIDTH = 208;
 
 export default function ChatPhotoBubble({ viewerId, threadId, messageId, visible, onLongPress }: {
-  viewerId: string; threadId: string; messageId: string; visible: boolean; onLongPress?: () => void;
+  viewerId: string; threadId: string; messageId: string; visible: boolean; onLongPress: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const photo = useQuery({
@@ -22,7 +22,14 @@ export default function ChatPhotoBubble({ viewerId, threadId, messageId, visible
   const image = photo.data;
   if (!image) {
     return photo.isError ? (
-      <Pressable accessibilityRole="button" onPress={() => { void photo.refetch(); }} onLongPress={onLongPress} style={styles.placeholder}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
+        onAccessibilityAction={onLongPress}
+        onPress={() => { void photo.refetch(); }}
+        onLongPress={onLongPress}
+        style={styles.placeholder}
+      >
         <Text style={styles.hint}>Couldn’t load photo. Tap to retry.</Text>
       </Pressable>
     ) : (
@@ -34,7 +41,15 @@ export default function ChatPhotoBubble({ viewerId, threadId, messageId, visible
   const height = Math.max(64, Math.min(220, PREVIEW_WIDTH * image.height / image.width));
   return (
     <>
-      <Pressable accessibilityRole="button" accessibilityLabel="View chat photo full screen" onPress={() => setOpen(true)} onLongPress={onLongPress} style={styles.frame}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="View chat photo full screen"
+        accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
+        onAccessibilityAction={onLongPress}
+        onPress={() => setOpen(true)}
+        onLongPress={onLongPress}
+        style={styles.frame}
+      >
         <Image source={{ uri: image.uri }} resizeMode="contain" style={[styles.image, { height }]} />
       </Pressable>
       {open && <PostPhotoViewer uri={image.uri} initialSize={image} onClose={() => setOpen(false)} />}

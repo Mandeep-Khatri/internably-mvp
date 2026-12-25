@@ -6,6 +6,10 @@ import { Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, 
 import { colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { promptIosPushPermissionAfterSetup } from '@/api/push-notifications';
+import {
+  GRADUATION_YEAR_ERROR, REQUIRED_PROFILE_FIELDS, REQUIRED_PROFILE_LABELS, missingRequiredProfileFields,
+  parseGraduationYear, parseInterestInput, profileInterests, requiredProfileFieldError, type RequiredProfileValues,
+} from '@/lib/profile-fields';
 import { useAuthStore } from '@/store/auth-store';
 import SplashScreen from '../splash/SplashScreen';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -27,19 +31,28 @@ export default function OnboardingScreen() {
 
 function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const { profile } = account;
-  const [headline, setHeadline] = useState(profile.headline ?? '');
+  const savedFirstName = profile.firstName ?? '';
+  const firstNameIsUsername = !profile.lastName?.trim() && savedFirstName.trim() === account.username?.trim();
+  const [requiredFields, setRequiredFields] = useState<RequiredProfileValues>(() => ({
+    firstName: firstNameIsUsername ? '' : savedFirstName,
+    lastName: profile.lastName ?? '',
+    school: profile.school?.name ?? '',
+    headline: profile.headline ?? '',
+    pronouns: profile.pronouns ?? '',
+    city: profile.city ?? '',
+    major: profile.major ?? '',
+    interests: profileInterests(profile.interests).join(', '),
+  }));
   const [bio, setBio] = useState(profile.bio ?? '');
-  const [school, setSchool] = useState(profile.school?.name ?? '');
-  const [major, setMajor] = useState(profile.major ?? '');
-  const [graduationYear, setGraduationYear] = useState(String(profile.graduationYear ?? 2027));
-  const [city, setCity] = useState(profile.city ?? '');
+  const [graduationYear, setGraduationYear] = useState(profile.graduationYear?.toString() ?? '');
   const [internshipCompany, setInternshipCompany] = useState(profile.company?.name ?? '');
   const [openToNetwork, setOpenToNetwork] = useState(profile.openToNetwork ?? true);
   const [openToInternship, setOpenToInternship] = useState(profile.openToInternship ?? true);
+  const [attemptedSave, setAttemptedSave] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const queryClient = useQueryClient();
-  const profileFields = [headline, bio, school, major, graduationYear, city, internshipCompany];
-  const filledFields = profileFields.filter((field) => field.trim()).length;
+  const missingFields = missingRequiredProfileFields(requiredFields);
+  const filledFields = REQUIRED_PROFILE_FIELDS.length - missingFields.length;
   const bioEdited = bio !== (profile.bio ?? '');
   const bioLength = [...bio].length;
   const bioTooLong = bioEdited && bioLength > BIO_CHARACTER_LIMIT;
@@ -47,18 +60,22 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const mutation = useMutation({
     mutationFn: async () => {
       setError(null);
-      const year = Number(graduationYear);
-      if (!/^\d{4}$/.test(graduationYear.trim()) || year < 2024 || year > 2035) {
-        throw new Error('Enter a graduation year between 2024 and 2035.');
-      }
+      const year = parseGraduationYear(graduationYear);
+      if (year === undefined) throw new Error(GRADUATION_YEAR_ERROR);
+
       const { data } = await api.patch<ProfileSetupAccount | null>('/users/me', {
-        headline: headline.trim(),
+        firstName: requiredFields.firstName.trim(),
+        lastName: requiredFields.lastName.trim(),
+        school: requiredFields.school.trim(),
+        headline: requiredFields.headline.trim(),
+        pronouns: requiredFields.pronouns.trim(),
+        city: requiredFields.city.trim(),
+        major: requiredFields.major.trim(),
+        interests: parseInterestInput(requiredFields.interests),
         bio: bioEdited ? bio.trim() : undefined,
-        school: school.trim(),
-        major: major.trim(),
-        graduationYear: year,
-        city: city.trim(),
-        internshipCompany: internshipCompany.trim(),
+        graduationYear: year ?? undefined,
+        internshipCompany: internshipCompany.trim() || undefined,
+        completeSetup: true,
         openToNetwork,
         openToInternship,
       });
@@ -87,6 +104,13 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
     },
   });
 
+  function submitProfile() {
+    setAttemptedSave(true);
+    setError(null);
+    if (missingFields.length) return;
+    mutation.mutate();
+  }
+
   return (
     <ScreenContainer noPadding>
       <View style={styles.header}>
@@ -94,16 +118,16 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
       </View>
       <View
         accessibilityRole="progressbar"
-        accessibilityLabel="Profile fields filled"
-        accessibilityValue={{ min: 0, max: profileFields.length, now: filledFields }}
+        accessibilityLabel="Required profile fields filled"
+        accessibilityValue={{ min: 0, max: REQUIRED_PROFILE_FIELDS.length, now: filledFields }}
         style={styles.progressTrack}
       >
-        <View style={[styles.progressFill, { width: `${100 * filledFields / profileFields.length}%` }]} />
+        <View style={[styles.progressFill, { width: `${100 * filledFields / REQUIRED_PROFILE_FIELDS.length}%` }]} />
       </View>
       <View style={styles.content}>
         <View style={styles.intro}>
           <Text accessibilityRole="header" style={styles.title}>Complete your profile</Text>
-          <Text style={styles.description}>Tell us a little about yourself and start connecting with your community.</Text>
+          <Text style={styles.description}>Fields marked * are required.</Text>
           <View style={styles.photoBlock}>
             <View style={styles.profileMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
               {profile.avatarUrl ? (
@@ -117,15 +141,21 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
         </View>
 
         <View style={styles.fields}>
-          <SetupField label="Headline" placeholder="e.g. Computer Science Student" value={headline} onChangeText={setHeadline} />
+          {REQUIRED_PROFILE_FIELDS.map((key) => (
+            <SetupField
+              key={key}
+              label={REQUIRED_PROFILE_LABELS[key]}
+              placeholder={key === 'interests' ? 'Separate interests with commas' : undefined}
+              value={requiredFields[key]}
+              onChangeText={(value) => setRequiredFields((current) => ({ ...current, [key]: value }))}
+              error={attemptedSave && missingFields.includes(key) ? requiredProfileFieldError(key) : undefined}
+            />
+          ))}
           <View>
-            <SetupField label="Bio" placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
+            <SetupField label="Bio" optional placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
             <BioCharacterCount count={bioLength} edited={bioEdited} />
           </View>
-          <SetupField label="School" placeholder="Enter your university" value={school} onChangeText={setSchool} />
-          <SetupField label="Major" placeholder="Enter your major" value={major} onChangeText={setMajor} />
-          <SetupField label="Graduation year" placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
-          <SetupField label="City" placeholder="Enter your city" value={city} onChangeText={setCity} />
+          <SetupField label="Graduation year" optional placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
           <SetupField label="Internship/Company" optional placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
         </View>
 
@@ -134,11 +164,14 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
           <SetupPreference icon="briefcase" label="Open to internships" description="Discover career opportunities" value={openToInternship} onChange={setOpenToInternship} />
         </View>
 
+        {attemptedSave && missingFields.length > 0 && (
+          <Text accessibilityRole="alert" style={styles.error}>Fill in the required fields above.</Text>
+        )}
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ disabled: mutation.isPending || bioTooLong, busy: mutation.isPending }}
-          onPress={() => mutation.mutate()}
+          onPress={submitProfile}
           disabled={mutation.isPending || bioTooLong}
           style={({ pressed }) => [styles.button, (pressed || mutation.isPending || bioTooLong) && styles.buttonDimmed]}
         >
@@ -149,17 +182,22 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   );
 }
 
-function SetupField({ label, optional, multiline, ...props }: Omit<TextInputProps, 'style'> & { label: string; optional?: boolean }) {
+function SetupField({ label, optional, multiline, error, ...props }: Omit<TextInputProps, 'style'> & {
+  label: string;
+  optional?: boolean;
+  error?: string;
+}) {
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>{label}{optional && <Text style={styles.optional}> (optional)</Text>}</Text>
+      <Text style={styles.label}>{label}{optional ? <Text style={styles.optional}> (optional)</Text> : ' *'}</Text>
       <TextInput
         {...props}
-        accessibilityLabel={optional ? label + ', optional' : label}
+        accessibilityLabel={`${label}, ${optional ? 'optional' : 'required'}`}
         multiline={multiline}
         placeholderTextColor={colors.muted}
-        style={[styles.input, multiline && styles.multiline]}
+        style={[styles.input, multiline && styles.multiline, error && styles.invalidInput]}
       />
+      {!!error && <Text style={styles.error}>{error}</Text>}
     </View>
   );
 }
@@ -204,6 +242,7 @@ const styles = StyleSheet.create({
   optional: { fontWeight: '400', color: colors.muted },
   input: { fontFamily, fontSize: 16, lineHeight: 21, color: colors.text, minHeight: 44, paddingHorizontal: spacing.md, paddingVertical: 9, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md },
   multiline: { minHeight: 52, textAlignVertical: 'top' },
+  invalidInput: { borderColor: '#B42318' },
   preferences: { marginTop: spacing.lg, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   switchRow: {
     gap: spacing.md,

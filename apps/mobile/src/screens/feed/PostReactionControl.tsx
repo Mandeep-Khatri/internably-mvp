@@ -26,12 +26,14 @@ export default function PostReactionControl({ post }: { post: PostWithReactions 
     }
     client.setQueryData<PostWithReactions | null>(['post', post.id], (current) => current ? update(current) : current);
   });
-  const summary = {
-    myReaction: post.myReaction ?? (post.likedByMe ? 'LIKE' as const : null),
-    reactionCounts: post.reactionCounts ?? { LIKE: post._count?.likes ?? 0 },
+  const summary: ReactionSummary = {
+    myReaction: post.myReaction === undefined ? (post.likedByMe ? 'LOVE' : null) : post.myReaction,
+    reactionCounts: post.reactionCounts ?? { LOVE: post._count?.likes ?? 0 },
   };
   return (
     <ReactionButton
+      defaultReaction="LOVE"
+      tapOpensPicker
       summary={mutation.isPending ? previewReaction(summary, mutation.variables ?? null) : summary}
       busy={mutation.isPending}
       onSelect={mutation.mutate}

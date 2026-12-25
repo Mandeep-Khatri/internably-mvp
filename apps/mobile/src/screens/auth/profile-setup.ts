@@ -1,4 +1,7 @@
 export type ProfileSetup = {
+  firstName?: string | null;
+  lastName?: string | null;
+  pronouns?: string | null;
   headline?: string | null;
   bio?: string | null;
   school?: { name?: string | null } | null;
@@ -6,15 +9,19 @@ export type ProfileSetup = {
   graduationYear?: number | null;
   city?: string | null;
   company?: { name?: string | null } | null;
+  interests?: unknown;
   avatarUrl?: string | null;
   openToNetwork?: boolean;
   openToInternship?: boolean;
+  setupCompleted?: boolean;
 };
 
-export type ProfileSetupAccount = { id: string; profile: ProfileSetup };
+export type ProfileSetupAccount = { id: string; username?: string | null; profile: ProfileSetup };
 
 export function hasCompletedProfileSetup(profile: ProfileSetup) {
-  // Finishing setup always saves the graduation year, even if every optional field is left blank.
+  if (profile.setupCompleted === true) return true;
+
+  // Older apps used graduation year to mark setup complete.
   if (typeof profile.graduationYear === 'number' && Number.isInteger(profile.graduationYear) && profile.graduationYear > 0) return true;
 
   // Preserve older filled-in profiles. School and avatar aren't evidence of setup: signup can populate them.

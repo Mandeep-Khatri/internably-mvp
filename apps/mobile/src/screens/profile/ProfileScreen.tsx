@@ -1,17 +1,21 @@
-import CompanyLogo from './CompanyLogo';
 import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
-import { Alert, FlatList, Image, Linking, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
-import { colors, spacing, typography } from '@internably/ui/src';
+import { ActivityIndicator, Alert, FlatList, Image, Linking, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { colors, radius, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import { signOut } from '@/api/sign-out';
+import { profileDisplayName, profileInterests } from '@/lib/profile-fields';
+import CompanyLogo from './CompanyLogo';
 import ScreenContainer from '../shared/ScreenContainer';
 import { File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 type MeResponse = {
+  id: string;
+  username?: string | null;
+  createdAt?: string | null;
   profile?: {
     firstName?: string | null;
     lastName?: string | null;
@@ -22,6 +26,7 @@ type MeResponse = {
     company?: { id?: string; name?: string | null } | null;
     major?: string | null;
     city?: string | null;
+    hometown?: string | null;
     avatarUrl?: string | null;
     bannerUrl?: string | null;
     graduationYear?: number | null;
@@ -31,7 +36,20 @@ type MeResponse = {
   };
 };
 
+const profileColors = {
+  background: '#F7F8FA',
+  border: '#E5E9E7',
+  cover: '#DCECE3',
+  green: '#0B732A',
+  peers: '#E2F4E7',
+  detail: '#ECF5F0',
+  muted: '#4F5753',
+  text: '#17201B',
+  danger: '#B42318',
+};
+
 export default function ProfileScreen() {
+  const { width, fontScale } = useWindowDimensions();
   const [search, setSearch] = useState('');
   const [localAvatarUri, setLocalAvatarUri] = useState<string | null>(null);
   const [localBannerUri, setLocalBannerUri] = useState<string | null>(null);
@@ -42,37 +60,39 @@ export default function ProfileScreen() {
   const connectionsQuery = useQuery<any[]>({ queryKey: ['connections'], queryFn: ResourcesApi.connections });
 
   const profile = meQuery.data?.profile;
-  const name = `${profile?.firstName ?? ''} ${profile?.lastName ?? ''}`.trim() || 'Internably Member';
-  const pronouns = profile?.pronouns?.trim() || 'He/Him';
+  const name = profileDisplayName(profile, meQuery.data?.username);
+  const pronouns = profile?.pronouns?.trim() || '';
   const headline = profile?.headline?.trim() || '';
   const schoolName = profile?.school?.name?.trim();
   const location = profile?.city?.trim() || '';
+  const hometown = profile?.hometown?.trim() || '';
   const websiteUrl = profile?.linkedinUrl?.trim() || '';
+  const websiteLabel = websiteUrl.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/$/, '');
+  const joinedAt = new Date(meQuery.data?.createdAt ?? '');
+  const joined = Number.isFinite(joinedAt.getTime())
+    ? joinedAt.toLocaleDateString(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' })
+    : '';
   const bio = profile?.bio?.trim() || '';
   const major = profile?.major?.trim() || '';
   const internshipCompany =
     profile?.company?.name?.trim() ||
     profile?.internshipCompany?.trim() ||
     '';
-  const interests = Array.isArray(profile?.interests)
-    ? profile?.interests
-        .map((item: unknown) => {
-          if (typeof item === 'string') return item;
-          if (item && typeof item === 'object') {
-            const maybe = item as {
-              name?: string;
-              label?: string;
-              title?: string;
-              interest?: { name?: string | null } | null;
-            };
-            return maybe.name ?? maybe.label ?? maybe.title ?? maybe.interest?.name ?? '';
-          }
-          return '';
-        })
-        .filter((value) => Boolean(value))
-    : [];
-  const schoolAndCity = [schoolName, location].filter(Boolean).join(' · ');
+  const interests = profileInterests(profile?.interests);
+  const detailTiles = [
+    { label: 'Major', icon: 'monitor', value: major },
+    { label: 'Internship', icon: 'briefcase', value: internshipCompany },
+    { label: 'Interests', icon: 'code', value: interests.join(', ') },
+  ] as const;
+  const populatedTiles = detailTiles.filter(({ value }) => value);
+  const stackTiles = width < 355 || fontScale > 1.2;
+  const stackButtons = fontScale > 1.35;
+  const coverUri = localBannerUri ?? profile?.bannerUrl;
+  const avatarUri = localAvatarUri ?? profile?.avatarUrl;
+  const hasPeerCount = !!connectionsQuery.data;
+  const hasIdentity = !!(name || pronouns || headline || schoolName || location || profile || hasPeerCount);
   const connectionsCount = connectionsQuery.data?.length ?? 0;
+  const peerCountLabel = connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`;
 
   async function refreshProfile() {
     if (refreshing) return;
@@ -95,6 +115,30 @@ export default function ProfileScreen() {
   async function handleLogout() {
     await signOut();
     router.replace('/(auth)/sign-in');
+  }
+
+  async function shareProfile() {
+    const account = meQuery.data;
+    if (!account?.id) return;
+
+    const url = `internably://profile/${encodeURIComponent(account.id)}`;
+    const username = account.username?.trim();
+    const handle = username && name !== username ? ` (@${username})` : '';
+    const message = name ? `${name}${handle} on Internably` : 'View profile on Internably';
+    try {
+      await Share.share(Platform.OS === 'ios' ? { message, url } : { message: `${message}\n${url}` });
+    } catch {
+      Alert.alert('Couldn’t share your profile', 'Please try again.');
+    }
+  }
+
+  async function openWebsite() {
+    const url = /^https?:\/\//i.test(websiteUrl) ? websiteUrl : `https://${websiteUrl}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Couldn’t open this link', 'Check the link in Edit Profile.');
+    }
   }
 
   function inferMimeType(uri: string) {
@@ -248,6 +292,7 @@ export default function ProfileScreen() {
         data={[]}
         renderItem={() => null}
         keyExtractor={(_, i) => `${i}`}
+        style={styles.profileScroll}
         contentContainerStyle={styles.content}
         alwaysBounceVertical
         refreshControl={
@@ -256,76 +301,163 @@ export default function ProfileScreen() {
         ListHeaderComponent={
           <View>
             <View style={styles.bannerWrap}>
-              {localBannerUri || profile?.bannerUrl ? (
-                <Image source={{ uri: localBannerUri ?? profile?.bannerUrl ?? '' }} style={styles.bannerImage} />
-              ) : (
-                <View style={styles.bannerFallback} />
-              )}
-              <Pressable onPress={() => pickImage('banner', setLocalBannerUri)} style={styles.bannerEditButton}>
-                <Feather name="edit-2" size={18} color="#1F4A97" />
+              {!!coverUri && <Image source={{ uri: coverUri }} style={styles.bannerImage} resizeMode="cover" />}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ busy: uploading === 'banner', disabled: uploading !== null }}
+                disabled={uploading !== null}
+                onPress={() => pickImage('banner', setLocalBannerUri)}
+                style={styles.bannerEditButton}
+              >
+                {uploading === 'banner' ? <ActivityIndicator color={colors.surface} size="small" />
+                  : <Feather name="image" size={15} color={colors.surface} />}
+                <Text style={styles.bannerEditText}>Edit Cover</Text>
               </Pressable>
             </View>
 
-            <View style={styles.avatarRow}>
+            <View pointerEvents="box-none" style={styles.avatarRow}>
               <View style={styles.avatarShell}>
-                {localAvatarUri || profile?.avatarUrl ? (
-                  <Image source={{ uri: localAvatarUri ?? profile?.avatarUrl ?? '' }} style={styles.avatar} />
+                {avatarUri ? (
+                  <Image source={{ uri: avatarUri }} style={styles.avatar} resizeMode="cover" />
                 ) : (
                   <View style={styles.avatarFallback}>
-                    <Text style={styles.avatarInitial}>{name.charAt(0).toUpperCase()}</Text>
+                    {name ? <Text style={styles.avatarInitial}>{name.charAt(0).toUpperCase()}</Text>
+                      : <Feather name="user" size={30} color={profileColors.green} />}
                   </View>
                 )}
               </View>
-              <Pressable onPress={() => pickImage('avatar', setLocalAvatarUri)} style={styles.avatarEditButton}>
-                <Feather name="camera" size={16} color="#1F4A97" />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Edit profile photo"
+                accessibilityState={{ busy: uploading === 'avatar', disabled: uploading !== null }}
+                disabled={uploading !== null}
+                hitSlop={4}
+                onPress={() => pickImage('avatar', setLocalAvatarUri)}
+                style={styles.avatarEditButton}
+              >
+                {uploading === 'avatar' ? <ActivityIndicator color={profileColors.green} size="small" />
+                  : <Feather name="camera" size={18} color={profileColors.green} />}
               </Pressable>
             </View>
 
-            <View style={styles.infoCard}>
-              <View style={styles.nameRow}>
-                <Text style={styles.nameText}>{name}</Text>
-                <Text style={styles.pronouns}>{pronouns}</Text>
-              </View>
-              {!!headline && <Text style={styles.headline}>{headline}</Text>}
-              {!!schoolAndCity && <Text style={styles.schoolAndCity}>{schoolAndCity}</Text>}
-              {profile && !schoolName && (
-                <Pressable accessibilityRole="link" onPress={() => router.push('/profile/edit')}>
-                  <Text style={styles.portfolio}>Add university</Text>
-                </Pressable>
+            <View style={styles.profileBody}>
+              {hasIdentity && (
+                <View style={styles.identity}>
+                  {!!(name || pronouns) && (
+                    <View style={styles.nameRow}>
+                      {!!name && <Text accessibilityRole="header" style={styles.nameText}>{name}</Text>}
+                      {!!pronouns && <Text style={styles.pronouns}>{pronouns}</Text>}
+                    </View>
+                  )}
+
+                  {!!headline && (
+                    <View style={styles.identityItem}>
+                      <Feather name="briefcase" size={17} color={profileColors.muted} />
+                      <Text style={styles.headline}>{headline}</Text>
+                    </View>
+                  )}
+                  {!!(schoolName || location || profile) && (
+                    <View style={styles.schoolAndCity}>
+                      {!!schoolName && (
+                        <View style={styles.identityItem}>
+                          <MaterialCommunityIcons name="school-outline" size={19} color={profileColors.muted} />
+                          <Text style={styles.identityText}>{schoolName}</Text>
+                        </View>
+                      )}
+                      {profile && !schoolName && (
+                        <Pressable accessibilityRole="link" onPress={() => router.push('/profile/edit')} style={styles.identityItem}>
+                          <MaterialCommunityIcons name="school-outline" size={19} color={profileColors.green} />
+                          <Text style={styles.universityLink}>Add university</Text>
+                        </Pressable>
+                      )}
+                      {!!location && (
+                        <View style={styles.identityItem}>
+                          <Feather name="map-pin" size={16} color={profileColors.muted} />
+                          <Text style={styles.identityText}>{location}</Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                  {hasPeerCount && (
+                    <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')} style={styles.peerPill}>
+                      <Feather name="users" size={17} color={profileColors.green} />
+                      <Text style={styles.peerCount}>{peerCountLabel}</Text>
+                    </Pressable>
+                  )}
+                </View>
               )}
-              <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>
-                <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" onPress={() => router.push('/profile/edit')} style={styles.editProfileButton}>
-                <Text style={styles.editProfileText}>Edit Profile</Text>
-              </Pressable>
-              {!!bio && <Text style={styles.bio}>{bio}</Text>}
-              {!!websiteUrl && (
+
+              <View style={[styles.profileButtons, stackButtons && styles.stacked]}>
+                <Pressable accessibilityRole="button" onPress={() => router.push('/profile/edit')} style={[styles.profileButton, styles.editProfileButton, stackButtons && styles.stackedItem]}>
+                  <Feather name="edit-2" size={18} color={colors.surface} />
+                  <Text style={styles.editProfileText}>Edit Profile</Text>
+                </Pressable>
                 <Pressable
-                  onPress={() => {
-                    const normalized = websiteUrl.startsWith('http') ? websiteUrl : `https://${websiteUrl}`;
-                    Linking.openURL(normalized);
-                  }}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: !meQuery.data?.id }}
+                  disabled={!meQuery.data?.id}
+                  onPress={shareProfile}
+                  style={[styles.profileButton, styles.shareProfileButton, stackButtons && styles.stackedItem, !meQuery.data?.id && styles.disabledButton]}
                 >
-                  <Text style={styles.portfolio}>{websiteUrl}</Text>
+                  <Feather name="share" size={18} color={profileColors.green} />
+                  <Text style={styles.shareProfileText}>Share Profile</Text>
+                </Pressable>
+              </View>
+
+              {!!bio && (
+                <View style={[styles.card, styles.bioCard]}>
+                  <Text style={styles.bio}>{bio}</Text>
+                </View>
+              )}
+
+              {!!populatedTiles.length && (
+                <View style={[styles.detailGrid, stackTiles && styles.stacked]}>
+                  {populatedTiles.map(({ icon, label, value }) => (
+                    <View key={label} style={[styles.detailTile, stackTiles && styles.stackedItem]}>
+                      {icon === 'briefcase' ? <CompanyLogo companyName={value} companyId={profile?.company?.id} />
+                        : <Feather name={icon} size={18} color={profileColors.green} />}
+                      <View style={styles.detailContent}>
+                        <Text style={styles.detailLabel}>{label}</Text>
+                        <Text style={styles.detailValue}>{value}</Text>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {!!websiteLabel && (
+                <Pressable accessibilityRole="link" onPress={openWebsite} style={[styles.card, styles.websiteRow]}>
+                  <Feather name="link" size={19} color={profileColors.green} />
+                  <Text style={styles.websiteLabel} numberOfLines={1}>{websiteLabel}</Text>
+                  <Feather name="external-link" size={16} color={profileColors.green} />
                 </Pressable>
               )}
 
-              {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
-              {!!internshipCompany && (
-                <View style={styles.companyDetailRow}>
-                  <CompanyLogo companyName={internshipCompany} companyId={profile?.company?.id} />
-                  <Text style={[styles.detailLine, styles.companyDetailText]}>Internship / Company: {internshipCompany}</Text>
+              {!!(hometown || joined) && (
+                <View style={[styles.card, styles.aboutCard]}>
+                  {!!hometown && (
+                    <View style={styles.aboutRow}>
+                      <Feather name="map-pin" size={17} color={profileColors.muted} />
+                      <Text style={styles.aboutText}>From <Text style={styles.aboutValue}>{hometown}</Text></Text>
+                    </View>
+                  )}
+                  {!!(hometown && joined) && <View style={styles.aboutDivider} />}
+                  {!!joined && (
+                    <View style={styles.aboutRow}>
+                      <Feather name="calendar" size={17} color={profileColors.muted} />
+                      <Text style={styles.aboutText}>
+                        Joined Internably{'  '}<Text style={styles.joinedDate}>{joined}</Text>
+                      </Text>
+                    </View>
+                  )}
                 </View>
-              )}
-              {!!interests.length && (
-                <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
               )}
             </View>
           </View>
         }
         ListFooterComponent={
-          <Pressable onPress={handleLogout} style={styles.logout}>
+          <Pressable accessibilityRole="button" onPress={handleLogout} style={[styles.card, styles.logout]}>
+            <Feather name="log-out" size={19} color={profileColors.danger} />
             <Text style={styles.logoutText}>Log out</Text>
           </Pressable>
         }
@@ -432,47 +564,61 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '600',
   },
+  profileScroll: { backgroundColor: profileColors.background },
   content: {
-    paddingBottom: 120,
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 620,
+    paddingBottom: spacing.md,
   },
   bannerWrap: {
-    position: 'relative',
-    height: 170,
-    backgroundColor: '#1F4A97',
+    aspectRatio: 3,
+    backgroundColor: profileColors.cover,
+    borderBottomLeftRadius: radius.lg,
+    borderBottomRightRadius: radius.lg,
+    overflow: 'hidden',
   },
   bannerImage: {
     width: '100%',
     height: '100%',
   },
-  bannerFallback: {
-    flex: 1,
-    backgroundColor: '#1F4A97',
-  },
   bannerEditButton: {
     position: 'absolute',
-    right: spacing.md,
-    top: spacing.md,
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: '#FFFFFF',
+    right: spacing.sm,
+    bottom: spacing.sm,
+    minHeight: 40,
+    maxWidth: '50%',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: '#FFFFFF99',
+    backgroundColor: '#17201BD9',
+    flexDirection: 'row',
+    gap: spacing.xs,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  bannerEditText: {
+    flexShrink: 1,
+    color: colors.surface,
+    ...typography.caption,
+    fontWeight: '700',
+  },
   avatarRow: {
-    marginTop: -52,
+    marginTop: -80,
     paddingHorizontal: spacing.md,
     flexDirection: 'row',
     justifyContent: 'flex-start',
     alignItems: 'flex-end',
   },
   avatarShell: {
-    width: 122,
-    height: 122,
-    borderRadius: 61,
-    borderWidth: 4,
-    borderColor: '#FFFFFF',
-    backgroundColor: '#E8E8E8',
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    borderWidth: 3,
+    borderColor: colors.surface,
+    backgroundColor: profileColors.cover,
     overflow: 'hidden',
   },
   avatar: {
@@ -483,110 +629,233 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#C7C7CE',
+    backgroundColor: profileColors.cover,
   },
   avatarEditButton: {
     marginLeft: -18,
-    marginBottom: 8,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#FFFFFF',
+    marginBottom: 4,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#D7D7D7',
+    borderColor: profileColors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInitial: {
-    color: '#FFFFFF',
-    ...typography.sectionHeader,
+    color: profileColors.green,
+    ...typography.screenTitle,
     fontWeight: '700',
   },
-  infoCard: {
+  profileBody: {
     marginTop: spacing.sm,
     paddingHorizontal: spacing.md,
+    gap: spacing.sm,
+  },
+  identity: {
+    paddingHorizontal: spacing.xs,
+    gap: spacing.xs,
   },
   nameRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 6,
-  },
-  portfolio: {
-    marginTop: 6,
-    color: '#1E6BD6',
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: spacing.xs,
   },
   nameText: {
-    color: '#1A1A1A',
-    ...typography.sectionHeader,
-    fontSize: 48 / 2,
-    lineHeight: 32,
+    maxWidth: '100%',
+    color: profileColors.text,
+    ...typography.screenTitle,
     fontWeight: '700',
   },
   pronouns: {
-    color: '#5E5E5E',
-    ...typography.subtitle,
-    lineHeight: 28,
+    maxWidth: '100%',
+    color: profileColors.muted,
+    ...typography.secondary,
+  },
+  identityItem: {
+    flexDirection: 'row',
+    maxWidth: '100%',
+    alignItems: 'center',
+    gap: spacing.xs,
   },
   headline: {
-    color: '#2B2B2B',
-    ...typography.body,
+    flexShrink: 1,
+    color: profileColors.text,
+    ...typography.secondary,
     fontWeight: '600',
   },
-  bio: {
-    marginTop: spacing.md,
-    color: '#2B2B2B',
-    ...typography.body,
-  },
-  companyDetailRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  companyDetailText: { flex: 1 },
-  detailLine: {
-    marginTop: 6,
-    color: '#4F4F4F',
-    ...typography.secondary,
-    fontWeight: '500',
-  },
   schoolAndCity: {
-    marginTop: 4,
-    color: '#2B2B2B',
-    ...typography.subtitle,
-    fontWeight: '500',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: spacing.sm,
+    rowGap: 4,
   },
-  connections: {
-    marginTop: 10,
-    color: '#2D79C7',
-    ...typography.sectionHeader,
+  identityText: {
+    flexShrink: 1,
+    color: profileColors.text,
+    ...typography.secondary,
+  },
+  universityLink: {
+    flexShrink: 1,
+    color: profileColors.green,
+    ...typography.secondary,
     fontWeight: '700',
   },
-  editProfileButton: {
-    marginTop: spacing.md,
-    minHeight: 44,
-    borderRadius: 14,
+  peerPill: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    minHeight: 34,
+    marginTop: 3,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    backgroundColor: profileColors.peers,
+    borderRadius: radius.pill,
+  },
+  peerCount: {
+    flexShrink: 1,
+    color: profileColors.green,
+    ...typography.secondary,
+    fontWeight: '700',
+  },
+  profileButtons: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  stacked: { flexDirection: 'column' },
+  stackedItem: { flex: 0 },
+  profileButton: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 46,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: colors.primary,
+    borderColor: profileColors.green,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: spacing.xs,
+  },
+  editProfileButton: {
+    backgroundColor: profileColors.green,
   },
   editProfileText: {
-    color: colors.primary,
-    ...typography.button,
+    flexShrink: 1,
+    color: colors.surface,
+    ...typography.secondary,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  shareProfileButton: { backgroundColor: colors.surface },
+  shareProfileText: {
+    flexShrink: 1,
+    color: profileColors.text,
+    ...typography.secondary,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  disabledButton: { opacity: 0.55 },
+  card: {
+    borderWidth: 1,
+    borderColor: profileColors.border,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+  },
+  bioCard: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  bio: {
+    color: profileColors.text,
+    ...typography.secondary,
+    lineHeight: 21,
+  },
+  detailGrid: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  detailTile: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 53,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.md,
+    borderColor: profileColors.border,
+    borderWidth: 1,
+    backgroundColor: profileColors.detail,
+  },
+  detailContent: { flex: 1 },
+  detailLabel: {
+    ...typography.caption,
+    fontSize: 11,
+    color: profileColors.muted,
+  },
+  detailValue: {
+    color: profileColors.text,
+    ...typography.caption,
+    fontWeight: '700',
+  },
+  websiteRow: {
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  websiteLabel: {
+    flex: 1,
+    color: profileColors.green,
+    ...typography.secondary,
+    fontWeight: '700',
+  },
+  aboutCard: {
+    paddingHorizontal: spacing.md,
+  },
+  aboutRow: {
+    minHeight: 39,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
+  aboutText: {
+    flexShrink: 1,
+    color: profileColors.text,
+    ...typography.secondary,
+  },
+  aboutValue: { fontWeight: '700' },
+  joinedDate: { color: profileColors.muted },
+  aboutDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: profileColors.border,
+    marginLeft: 17 + spacing.sm,
   },
   logout: {
-    marginTop: spacing.lg,
+    marginTop: spacing.sm,
     marginHorizontal: spacing.md,
-    marginBottom: spacing.md,
     minHeight: 46,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#D6D0C3',
-    backgroundColor: '#FFFFFF',
+    paddingVertical: spacing.xs,
+    flexDirection: 'row',
+    gap: spacing.xs,
     alignItems: 'center',
     justifyContent: 'center',
   },
   logoutText: {
-    color: '#1A1A1A',
-    ...typography.button,
+    flexShrink: 1,
+    color: profileColors.danger,
+    ...typography.secondary,
+    fontWeight: '700',
   },
 });

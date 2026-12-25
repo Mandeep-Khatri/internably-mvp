@@ -1,4 +1,3 @@
-import CompanyLogo from './CompanyLogo';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -6,11 +5,14 @@ import React from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
+import { profileDisplayName, profileInterests } from '@/lib/profile-fields';
+import CompanyLogo from './CompanyLogo';
 import ScreenContainer from '../shared/ScreenContainer';
 import ReportModal from '../shared/ReportModal';
 
 type UserProfileResponse = {
   id: string;
+  username?: string | null;
   connectionsCount?: number;
   mutualConnectionsCount?: number;
   peerListsEnabled?: boolean;
@@ -165,7 +167,7 @@ export default function UserProfileScreen() {
   });
 
   const profile = userQuery.data?.profile;
-  const name = `${profile?.firstName ?? ''} ${profile?.lastName ?? ''}`.trim() || 'Internably Member';
+  const name = profileDisplayName(profile, userQuery.data?.username);
   const pronouns = profile?.pronouns?.trim() || '';
   const headline = profile?.headline?.trim() || '';
   const bio = profile?.bio?.trim() || '';
@@ -177,23 +179,7 @@ export default function UserProfileScreen() {
   const websiteUrl = profile?.linkedinUrl?.trim() || '';
   const location = profile?.city?.trim() || '';
   const schoolAndCity = [profile?.school?.name?.trim(), location].filter(Boolean).join(' · ');
-  const interests = Array.isArray(profile?.interests)
-    ? profile?.interests
-        .map((item: unknown) => {
-          if (typeof item === 'string') return item;
-          if (item && typeof item === 'object') {
-            const maybe = item as {
-              name?: string;
-              label?: string;
-              title?: string;
-              interest?: { name?: string | null } | null;
-            };
-            return maybe.name ?? maybe.label ?? maybe.title ?? maybe.interest?.name ?? '';
-          }
-          return '';
-        })
-        .filter((value) => Boolean(value))
-    : [];
+  const interests = profileInterests(profile?.interests);
 
   const connections = connectionsQuery.data ?? [];
   const isConnected = connections.some(
@@ -320,7 +306,8 @@ export default function UserProfileScreen() {
                   <Image source={{ uri: profile.avatarUrl }} style={styles.avatar} />
                 ) : (
                   <View style={styles.avatarFallback}>
-                    <Text style={styles.avatarInitial}>{name.charAt(0).toUpperCase()}</Text>
+                    {name ? <Text style={styles.avatarInitial}>{name.charAt(0).toUpperCase()}</Text>
+                      : <Feather name="user" size={30} color={colors.muted} />}
                   </View>
                 )}
               </View>
@@ -328,37 +315,45 @@ export default function UserProfileScreen() {
 
             <View style={styles.infoCard}>
               <View style={styles.nameRow}>
-                <View style={styles.nameIdentity}>
-                  <Text style={styles.nameText}>{name}</Text>
-                  {!!pronouns && <Text style={styles.pronouns}>{pronouns}</Text>}
-                </View>
+                {!!(name || pronouns) && (
+                  <View style={styles.nameIdentity}>
+                    {!!name && <Text style={styles.nameText}>{name}</Text>}
+                    {!!pronouns && <Text style={styles.pronouns}>{pronouns}</Text>}
+                  </View>
+                )}
                 <ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />
               </View>
               {!!headline && <Text style={styles.headline}>{headline}</Text>}
               {!!schoolAndCity && <Text style={styles.schoolAndCity}>{schoolAndCity}</Text>}
 
-              <View style={styles.statsRow}>
-                <Pressable
-                  accessibilityRole="link"
-                  accessibilityHint="Opens this member’s peers"
-                  disabled={!canOpenPeers}
-                  hitSlop={6}
-                  onPress={() => openPeerList(false)}
-                  style={styles.statsLink}
-                >
-                  <Text style={[styles.statsText, styles.peersText]}>Peers: {peersCount ?? '—'}</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="link"
-                  accessibilityHint="Opens the peers you share with this member"
-                  disabled={!peerListsEnabled}
-                  hitSlop={6}
-                  onPress={() => openPeerList(true)}
-                  style={styles.statsLink}
-                >
-                  <Text style={[styles.statsText, styles.mutualPeersText]}>Mutual peers: {mutualPeers ?? '—'}</Text>
-                </Pressable>
-              </View>
+              {(peersCount != null || mutualPeers != null) && (
+                <View style={styles.statsRow}>
+                  {peersCount != null && (
+                    <Pressable
+                      accessibilityRole="link"
+                      accessibilityHint="Opens this member’s peers"
+                      disabled={!canOpenPeers}
+                      hitSlop={6}
+                      onPress={() => openPeerList(false)}
+                      style={styles.statsLink}
+                    >
+                      <Text style={[styles.statsText, styles.peersText]}>Peers: {peersCount}</Text>
+                    </Pressable>
+                  )}
+                  {mutualPeers != null && (
+                    <Pressable
+                      accessibilityRole="link"
+                      accessibilityHint="Opens the peers you share with this member"
+                      disabled={!peerListsEnabled}
+                      hitSlop={6}
+                      onPress={() => openPeerList(true)}
+                      style={styles.statsLink}
+                    >
+                      <Text style={[styles.statsText, styles.mutualPeersText]}>Mutual peers: {mutualPeers}</Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
 
               <Pressable
                 onPress={() => connectMutation.mutate()}
@@ -531,7 +526,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   content: {
-    paddingBottom: 120,
+    paddingBottom: spacing.md,
   },
   bannerWrap: {
     position: 'relative',
@@ -580,6 +575,7 @@ const styles = StyleSheet.create({
   infoCard: {
     marginTop: spacing.sm,
     paddingHorizontal: spacing.md,
+    gap: spacing.xs,
   },
   nameRow: {
     flexDirection: 'row',
@@ -608,7 +604,6 @@ const styles = StyleSheet.create({
     lineHeight: 28,
   },
   portfolio: {
-    marginTop: 6,
     color: '#1E6BD6',
     fontSize: 14,
     lineHeight: 20,
@@ -620,26 +615,26 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   bio: {
-    marginTop: spacing.md,
     color: '#2B2B2B',
     ...typography.body,
   },
-  companyDetailRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  companyDetailText: { flex: 1 },
   detailLine: {
-    marginTop: 6,
     color: '#4F4F4F',
     ...typography.secondary,
     fontWeight: '500',
   },
+  companyDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  companyDetailText: { flexShrink: 1 },
   schoolAndCity: {
-    marginTop: 4,
     color: '#2B2B2B',
     ...typography.subtitle,
     fontWeight: '500',
   },
   statsRow: {
-    marginTop: spacing.xs,
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 16,
@@ -655,7 +650,7 @@ const styles = StyleSheet.create({
   peersText: { color: '#1F4A97' },
   mutualPeersText: { color: colors.primary },
   connectBtn: {
-    marginTop: spacing.md,
+    marginTop: 4,
     minHeight: 44,
     borderRadius: 14,
     borderWidth: 1,

@@ -33,7 +33,9 @@ export function GifPreview({ gif, thumbnail = false }: { gif: ChatGif; thumbnail
   );
 }
 
-export function ChatGifBubble({ gifId, visible }: { gifId?: string | null; visible: boolean }) {
+export function ChatGifBubble({ gifId, visible, onLongPress }: {
+  gifId?: string | null; visible: boolean; onLongPress: () => void;
+}) {
   const [gif, setGif] = useState<ChatGif>();
   const [state, setState] = useState<'loading' | 'ready' | 'unavailable' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -65,7 +67,13 @@ export function ChatGifBubble({ gifId, visible }: { gifId?: string | null; visib
           {visible && gifId && gifApiKey && state === 'loading' ? (
             <ActivityIndicator accessibilityLabel="Loading GIF" color={colors.primary} />
           ) : state === 'error' && visible ? (
-            <Pressable accessibilityRole="button" onPress={() => setAttempt((current) => current + 1)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
+              onAccessibilityAction={onLongPress}
+              onPress={() => setAttempt((current) => current + 1)}
+              onLongPress={onLongPress}
+            >
               <Text style={styles.credit}>Couldn’t load GIF. Retry</Text>
             </Pressable>
           ) : (

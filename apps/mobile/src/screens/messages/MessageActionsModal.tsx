@@ -3,14 +3,11 @@ import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
-import { ReactionPicker, type ReactionKind } from '../shared/Reactions';
 
 type Props = {
   initialContent: string;
   canEdit: boolean;
   canDelete: boolean;
-  reaction?: ReactionKind | null;
-  onReact: (kind: ReactionKind | null) => void;
   busy: boolean;
   failed: boolean;
   onSave: (content: string) => void;
@@ -20,7 +17,7 @@ type Props = {
 
 const DESTRUCTIVE = '#B42318';
 
-export default function MessageActionsModal({ initialContent, canEdit, canDelete, reaction, onReact, busy, failed, onSave, onDelete, onClose }: Props) {
+export default function MessageActionsModal({ initialContent, canEdit, canDelete, busy, failed, onSave, onDelete, onClose }: Props) {
   const [stage, setStage] = useState<'actions' | 'edit' | 'delete'>('actions');
   const [draft, setDraft] = useState(initialContent);
   const content = draft.trim();
@@ -36,7 +33,6 @@ export default function MessageActionsModal({ initialContent, canEdit, canDelete
           </Text>
           {stage === 'actions' && (
             <View>
-              <ReactionPicker selected={reaction} disabled={busy} onSelect={onReact} />
               {!!initialContent && (
                 <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={async () => {
                   await Clipboard.setStringAsync(initialContent);

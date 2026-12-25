@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useEffect, useState } from 'react';
 import { router } from 'expo-router';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Button, Input, colors, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import ScreenContainer from '../shared/ScreenContainer';
+import BioCharacterCount, { BIO_CHARACTER_LIMIT } from '../shared/BioCharacterCount';
 
 type ProfileState = {
   firstName: string;
@@ -13,6 +14,7 @@ type ProfileState = {
   pronouns: string;
   bio: string;
   city: string;
+  school: string;
   major: string;
   internshipCompany: string;
   interests: string;
@@ -34,6 +36,7 @@ export default function EditProfileScreen() {
     pronouns: '',
     bio: '',
     city: '',
+    school: '',
     major: '',
     internshipCompany: '',
     interests: '',
@@ -50,6 +53,7 @@ export default function EditProfileScreen() {
       pronouns: profile.pronouns ?? '',
       bio: profile.bio ?? '',
       city: profile.city ?? '',
+      school: profile.school?.name ?? '',
       major: profile.major ?? '',
       internshipCompany: profile.company?.name ?? profile.internshipCompany ?? '',
       interests: Array.isArray(profile.interests)
@@ -74,6 +78,10 @@ export default function EditProfileScreen() {
     });
   }, [meQuery.data]);
 
+  const bioEdited = form.bio !== (meQuery.data?.profile?.bio ?? '');
+  const bioLength = [...form.bio].length;
+  const bioTooLong = bioEdited && bioLength > BIO_CHARACTER_LIMIT;
+
   const mutation = useMutation({
     mutationFn: async () =>
       api.patch('/users/me', {
@@ -81,8 +89,9 @@ export default function EditProfileScreen() {
         lastName: form.lastName,
         headline: form.headline,
         pronouns: form.pronouns,
-        bio: form.bio,
+        bio: bioEdited ? form.bio : undefined,
         city: form.city,
+        school: form.school.trim() || undefined,
         major: form.major,
         internshipCompany: form.internshipCompany,
         interests: form.interests
@@ -102,9 +111,13 @@ export default function EditProfileScreen() {
       <Text style={styles.title}>Edit Profile</Text>
       <Input label="First Name" value={form.firstName} onChangeText={(v) => setForm((p) => ({ ...p, firstName: v }))} />
       <Input label="Last Name" value={form.lastName} onChangeText={(v) => setForm((p) => ({ ...p, lastName: v }))} />
+      <Input label="University" value={form.school} onChangeText={(v) => setForm((p) => ({ ...p, school: v }))} />
       <Input label="Headline" value={form.headline} onChangeText={(v) => setForm((p) => ({ ...p, headline: v }))} />
       <Input label="Pronouns (He/Him, She/Her)" value={form.pronouns} onChangeText={(v) => setForm((p) => ({ ...p, pronouns: v }))} />
-      <Input label="Bio" value={form.bio} onChangeText={(v) => setForm((p) => ({ ...p, bio: v }))} multiline style={styles.multi} />
+      <View style={styles.bioField}>
+        <Input label="Bio" accessibilityLabel="Bio" value={form.bio} onChangeText={(v) => setForm((p) => ({ ...p, bio: v }))} multiline style={styles.multi} />
+        <BioCharacterCount count={bioLength} edited={bioEdited} />
+      </View>
       <Input label="City" value={form.city} onChangeText={(v) => setForm((p) => ({ ...p, city: v }))} />
       <Input label="Major" value={form.major} onChangeText={(v) => setForm((p) => ({ ...p, major: v }))} />
       <Input
@@ -123,7 +136,7 @@ export default function EditProfileScreen() {
       <Button
         title={mutation.isPending ? 'Saving...' : 'Save Profile'}
         onPress={() => mutation.mutate()}
-        disabled={mutation.isPending}
+        disabled={mutation.isPending || bioTooLong}
         style={styles.saveBtn}
       />
     </ScreenContainer>
@@ -142,6 +155,9 @@ const styles = StyleSheet.create({
     minHeight: 96,
     textAlignVertical: 'top',
     paddingTop: spacing.sm,
+  },
+  bioField: {
+    marginBottom: spacing.sm,
   },
   saveBtn: {
     marginTop: spacing.md,

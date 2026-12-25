@@ -168,7 +168,6 @@ export default function UserProfileScreen() {
   const pronouns = profile?.pronouns?.trim() || '';
   const headline = profile?.headline?.trim() || '';
   const bio = profile?.bio?.trim() || '';
-  const bioLine = [headline, bio].filter(Boolean).join(' ').trim();
   const major = profile?.major?.trim() || '';
   const internshipCompany =
     profile?.company?.name?.trim() ||
@@ -176,8 +175,7 @@ export default function UserProfileScreen() {
     '';
   const websiteUrl = profile?.linkedinUrl?.trim() || '';
   const location = profile?.city?.trim() || '';
-  const schoolCompany = [profile?.internshipCompany, profile?.school?.name].filter(Boolean).join(' · ');
-  const schoolCompanyLine = [schoolCompany, location].filter(Boolean).join(' · ');
+  const schoolAndCity = [profile?.school?.name?.trim(), location].filter(Boolean).join(' · ');
   const interests = Array.isArray(profile?.interests)
     ? profile?.interests
         .map((item: unknown) => {
@@ -335,14 +333,8 @@ export default function UserProfileScreen() {
                 </View>
                 <ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />
               </View>
-              {!!websiteUrl && <Text style={styles.portfolio}>{websiteUrl}</Text>}
-              {!!bioLine && <Text style={styles.bio}>{bioLine}</Text>}
-              {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
-              {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
-              {!!interests.length && (
-                <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
-              )}
-              {!!schoolCompanyLine && <Text style={styles.schoolCompany}>{schoolCompanyLine}</Text>}
+              {!!headline && <Text style={styles.headline}>{headline}</Text>}
+              {!!schoolAndCity && <Text style={styles.schoolAndCity}>{schoolAndCity}</Text>}
 
               <View style={styles.statsRow}>
                 <Pressable
@@ -384,6 +376,13 @@ export default function UserProfileScreen() {
                   {isConnected ? 'Connected' : isRequested ? 'Requested' : 'Connect'}
                 </Text>
               </Pressable>
+              {!!bio && <Text style={styles.bio}>{bio}</Text>}
+              {!!websiteUrl && <Text style={styles.portfolio}>{websiteUrl}</Text>}
+              {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
+              {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
+              {!!interests.length && (
+                <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
+              )}
             </View>
           </View>
         }
@@ -609,8 +608,13 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     fontWeight: '600',
   },
+  headline: {
+    color: '#2B2B2B',
+    ...typography.body,
+    fontWeight: '600',
+  },
   bio: {
-    marginTop: 8,
+    marginTop: spacing.md,
     color: '#2B2B2B',
     ...typography.body,
   },
@@ -620,8 +624,8 @@ const styles = StyleSheet.create({
     ...typography.secondary,
     fontWeight: '500',
   },
-  schoolCompany: {
-    marginTop: 14,
+  schoolAndCity: {
+    marginTop: 4,
     color: '#2B2B2B',
     ...typography.subtitle,
     fontWeight: '500',

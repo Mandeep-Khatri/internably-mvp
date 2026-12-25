@@ -1,15 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
-import React from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { isAxiosError } from 'axios';
+import { router, useNavigation } from 'expo-router';
+import React, { useRef } from 'react';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
+import { inAppNotificationDestination } from '@/lib/in-app-notification-route';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type NotificationItem = {
   id: string;
   type?: string;
+  entityId?: string | null;
+  actorId?: string | null;
   title?: string;
   body?: string;
   isRead?: boolean;
@@ -53,6 +58,8 @@ function describeNotification(item: NotificationItem) {
 }
 
 export default function NotificationsScreen() {
+  const navigation = useNavigation();
+  const latestTap = useRef(0);
   const queryClient = useQueryClient();
   const query = useQuery<NotificationItem[]>({ queryKey: ['notifications'], queryFn: ResourcesApi.notifications });
 
@@ -62,6 +69,37 @@ export default function NotificationsScreen() {
       await queryClient.invalidateQueries({ queryKey: ['notifications'] });
     },
   });
+
+  async function openNotification(item: NotificationItem, destination: ReturnType<typeof inAppNotificationDestination>) {
+    const tap = ++latestTap.current;
+    if (!item.isRead) markRead.mutate(item.id);
+    if (!destination) return;
+
+    const isCurrentTap = () => tap === latestTap.current && navigation.isFocused();
+    if (destination.postId) {
+      const postId = destination.postId;
+      try {
+        const post = await queryClient.fetchQuery({
+          queryKey: ['post', postId],
+          queryFn: () => ResourcesApi.postById(postId),
+          staleTime: 0,
+          retry: false,
+        });
+        if (!post) {
+          if (isCurrentTap()) Alert.alert('This post is no longer available.');
+          return;
+        }
+      } catch (error) {
+        if (isCurrentTap()) {
+          const status = isAxiosError(error) ? error.response?.status : undefined;
+          Alert.alert(status === 403 || status === 404 ? 'This post is no longer available.' : 'Unable to load post. Try again.');
+        }
+        return;
+      }
+    }
+
+    if (isCurrentTap()) router.push(destination.href);
+  }
 
   return (
     <ScreenContainer scroll={false}>
@@ -73,6 +111,7 @@ export default function NotificationsScreen() {
         renderItem={({ item }) => {
           const { name, avatarUrl, icon, title, action, preview } = describeNotification(item);
           const date = timestamp(item.createdAt);
+          const destination = inAppNotificationDestination(item);
           const rowContent = (
             <>
               {name ? <Avatar name={name} uri={avatarUrl} size={42} /> : (
@@ -97,13 +136,13 @@ export default function NotificationsScreen() {
             </>
           );
 
-          return item.isRead ? <View style={styles.row}>{rowContent}</View> : (
+          return item.isRead && !destination ? <View style={styles.row}>{rowContent}</View> : (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={['Unread', title, preview, date].filter(Boolean).join(', ')}
-              accessibilityHint="Marks this notification as read"
-              onPress={() => markRead.mutate(item.id)}
-              style={({ pressed }) => [styles.row, styles.unreadRow, pressed && styles.pressedRow]}
+              accessibilityLabel={[!item.isRead && 'Unread', title, preview, date].filter(Boolean).join(', ')}
+              accessibilityHint={destination ? 'Opens the related activity' : 'Marks this notification as read'}
+              onPress={() => void openNotification(item, destination)}
+              style={({ pressed }) => [styles.row, !item.isRead && styles.unreadRow, pressed && styles.pressedRow]}
             >
               {rowContent}
             </Pressable>

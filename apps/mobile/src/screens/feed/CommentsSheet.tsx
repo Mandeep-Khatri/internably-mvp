@@ -16,6 +16,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing, typography } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { previewReaction, ReactionButton, useSetReaction, type ReactionSummary } from '../shared/Reactions';
 
 export type CommentAuthor = {
   username?: string | null;
@@ -27,7 +28,7 @@ export type CommentAuthor = {
   } | null;
 };
 
-type PostComment = {
+type PostComment = Partial<ReactionSummary> & {
   id: string;
   content: string;
   createdAt?: string;
@@ -58,6 +59,22 @@ function commentDate(timestamp?: string) {
         day: 'numeric',
         ...(date.getFullYear() !== today.getFullYear() && { year: 'numeric' }),
       });
+}
+
+function CommentReaction({ postId, comment }: { postId: string; comment: PostComment }) {
+  const client = useQueryClient();
+  const mutation = useSetReaction(`/posts/${postId}/comments/${comment.id}/reaction`, (summary) => {
+    client.setQueryData<PostComment[]>(['post-comments', postId], (comments) =>
+      comments?.map((item) => item.id === comment.id ? { ...item, ...summary } : item));
+  });
+  const summary = { myReaction: comment.myReaction ?? null, reactionCounts: comment.reactionCounts ?? {} };
+  return (
+    <ReactionButton
+      summary={mutation.isPending ? previewReaction(summary, mutation.variables ?? null) : summary}
+      busy={mutation.isPending}
+      onSelect={mutation.mutate}
+    />
+  );
 }
 
 export default function CommentsSheet({ postId, author, onClose }: Props) {
@@ -134,6 +151,7 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
                         </View>
                         {!!profile?.headline && <Text numberOfLines={1} style={styles.headline}>{profile.headline}</Text>}
                         <Text style={styles.commentText}>{item.content}</Text>
+                        <CommentReaction postId={postId} comment={item} />
                       </View>
                     </View>
                   );

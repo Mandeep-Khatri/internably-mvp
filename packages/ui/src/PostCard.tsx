@@ -1,9 +1,11 @@
 import React from 'react';
 import { Ionicons } from '@expo/vector-icons';
-import { Image, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Alert, Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Avatar } from './Avatar';
 import { PostPhotoViewer } from './PostPhotoViewer';
 import { FEED_PHOTO_MAX_HEIGHT, fitPostPhoto, type PhotoSize } from './post-photo-layout';
+import { splitPostText } from './post-links';
 import { colors, radius, shadows, spacing, typography } from './theme';
 
 export type PostCardProps = {
@@ -20,6 +22,7 @@ export type PostCardProps = {
   liked?: boolean;
   likeDisabled?: boolean;
   onLike?: () => void;
+  reactionControl?: React.ReactNode;
   onComment?: () => void;
   onShare?: () => void;
   onReport?: () => void;
@@ -37,6 +40,26 @@ function isLikelyImageUrl(uri?: string | null) {
   if (!uri) return false;
   if (!/^https?:\/\//i.test(uri)) return false;
   return /(\.png|\.jpg|\.jpeg|\.webp|\.gif)$/i.test(uri.split('?')[0]);
+}
+
+async function openPostLink(url: string) {
+  try {
+    await Linking.openURL(url);
+  } catch {
+    Alert.alert('Couldn’t open link', 'Touch and hold the link to copy it.');
+  }
+}
+
+async function copyPostLink(url: string) {
+  try {
+    if (await Clipboard.setStringAsync(url)) {
+      Alert.alert('Link copied');
+      return;
+    }
+  } catch {
+    // The clipboard can be unavailable on some devices or browsers.
+  }
+  Alert.alert('Couldn’t copy link');
 }
 
 function PostPhoto({ uri, display }: { uri: string; display: 'preview' | 'full' }) {
@@ -86,6 +109,7 @@ export const PostCard = React.memo(function PostCard({
   liked = false,
   likeDisabled = false,
   onLike,
+  reactionControl,
   onComment,
   onShare,
   onReport,
@@ -106,6 +130,9 @@ export const PostCard = React.memo(function PostCard({
   const optionsOpen = menuAnchor !== null && options.length > 0;
   const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
   const hasCaption = Boolean(content.trim());
+  const captionParts = React.useMemo(() => splitPostText(content), [content]);
+  const hasLinks = captionParts.some(({ url }) => Boolean(url));
+  const hasPlainText = captionParts.some(({ text, url }) => !url && Boolean(text.trim()));
   const HeaderWrapper = onPressAuthor ? Pressable : View;
   const likeCount = likes.toLocaleString();
   const commentCount = comments.toLocaleString();
@@ -192,20 +219,37 @@ export const PostCard = React.memo(function PostCard({
         </Modal>
       )}
 
-      {hasCaption && (onPressPost ? (
+      {hasLinks ? (
+        <Text style={styles.contentText}>
+          {captionParts.map(({ start, text, url }) => url ? (
+            <Text
+              key={start}
+              accessibilityRole="link"
+              accessibilityHint="Touch and hold to copy the link"
+              onPress={() => void openPostLink(url)}
+              onLongPress={() => void copyPostLink(url)}
+              style={styles.contentLink}
+            >
+              {text}
+            </Text>
+          ) : (
+            <Text key={start} onPress={onPressPost}>{text}</Text>
+          ))}
+        </Text>
+      ) : hasCaption && (onPressPost ? (
         <Pressable onPress={onPressPost} accessibilityRole="button" accessibilityHint="Opens the post">
           <Text style={styles.contentText}>{content}</Text>
         </Pressable>
       ) : <Text style={styles.contentText}>{content}</Text>)}
       {!!photoUri && <PostPhoto key={photoUri} uri={photoUri} display={photoDisplay} />}
-      {!hasCaption && !!photoUri && !!onPressPost && (
+      {!!onPressPost && ((!hasCaption && !!photoUri) || (hasLinks && !hasPlainText)) && (
         <Pressable onPress={onPressPost} accessibilityRole="button" style={styles.viewPost}>
           <Text style={styles.viewPostText}>View post</Text>
         </Pressable>
       )}
 
       <View style={styles.actionsRow}>
-        <Pressable
+        {reactionControl ?? (<Pressable
           accessibilityRole="button"
           accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
           accessibilityState={{ selected: liked, disabled: isLikeDisabled }}
@@ -215,7 +259,7 @@ export const PostCard = React.memo(function PostCard({
         >
           <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />
           <Text style={styles.actionCount}>{likeCount}</Text>
-        </Pressable>
+        </Pressable>)}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`View comments, ${commentCount} ${comments === 1 ? 'comment' : 'comments'}`}
@@ -309,6 +353,10 @@ const styles = StyleSheet.create({
   contentText: {
     color: colors.text,
     ...typography.body,
+  },
+  contentLink: {
+    color: '#1E6BD6',
+    textDecorationLine: 'underline',
   },
   photoFrame: {
     width: '100%',

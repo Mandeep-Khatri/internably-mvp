@@ -13,11 +13,12 @@ import {
   View,
 } from 'react-native';
 import { Avatar, PostCard, colors, spacing } from '@internably/ui/src';
-import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import { type ProfileSetupAccount } from '../auth/profile-setup';
 import { PROFILE_SETUP_QUERY_KEY } from '../auth/useProfileSetup';
 import ScreenContainer from '../shared/ScreenContainer';
+import PostReactionControl from './PostReactionControl';
+import type { ReactionSummary } from '../shared/Reactions';
 import FeedTopBar from '../shared/FeedTopBar';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
@@ -31,6 +32,8 @@ type FeedPost = {
   createdAt?: string;
   imageUrl?: string | null;
   likedByMe?: boolean;
+  myReaction?: ReactionSummary['myReaction'];
+  reactionCounts?: ReactionSummary['reactionCounts'];
   author?: {
     id?: string;
     profile?: {
@@ -58,6 +61,7 @@ type Peer = {
     major?: string | null;
     avatarUrl?: string | null;
     school?: { name?: string | null } | null;
+    company?: { name?: string | null } | null;
   };
 };
 
@@ -105,11 +109,8 @@ function peerName(peer: Peer) {
 
 function peerMeta(peer: Peer) {
   const username = peer.username ? `@${peer.username}` : '';
-  const detail =
-    peer.profile?.headline ??
-    [peer.profile?.major, peer.profile?.school?.name].filter(Boolean).join(' · ') ??
-    'Student member';
-  return [username, detail || 'Student member'].filter(Boolean).join(' · ');
+  const detail = peer.profile?.headline?.trim() || peer.profile?.major?.trim();
+  return [username, detail].filter(Boolean).join(' · ');
 }
 
 export default function FeedScreen() {
@@ -192,37 +193,6 @@ export default function FeedScreen() {
     enabled: searching,
   });
 
-  const toggleLikeMutation = useMutation({
-    mutationFn: async (post: FeedPost) => {
-      if (post.likedByMe) {
-        await api.delete(`/posts/${post.id}/like`);
-      } else {
-        await api.post(`/posts/${post.id}/like`);
-      }
-    },
-    onMutate: async (post) => {
-      await queryClient.cancelQueries({ queryKey: ['feed'] });
-      const previous = queryClient.getQueryData<FeedPost[]>(['feed']);
-      queryClient.setQueryData<FeedPost[]>(['feed'], (current = []) =>
-        current.map((item) => item.id === post.id ? {
-          ...item,
-          likedByMe: !item.likedByMe,
-          _count: {
-            ...item._count,
-            likes: Math.max(0, (item._count?.likes ?? 0) + (item.likedByMe ? -1 : 1)),
-          },
-        } : item),
-      );
-      return { previous };
-    },
-    onError: (_error, _post, context) => {
-      if (context?.previous) queryClient.setQueryData(['feed'], context.previous);
-    },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['feed'] });
-    },
-  });
-
   const connectMutation = useMutation({
     mutationFn: ResourcesApi.requestConnection,
     onSuccess: async () => {
@@ -298,6 +268,8 @@ export default function FeedScreen() {
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.peerListContent, { paddingTop: topBarHeight + spacing.md }]}
           renderItem={({ item }) => {
+            const meta = peerMeta(item);
+            const affiliation = [item.profile?.school?.name, item.profile?.company?.name].filter(Boolean).join(' · ');
             const connected = connectedUserIds.has(item.id);
             const requested = outgoingUserIds.has(item.id);
             const incomingRequest = incomingByUserId.get(item.id);
@@ -326,7 +298,10 @@ export default function FeedScreen() {
                   <Avatar name={peerName(item)} uri={item.profile?.avatarUrl} size={52} />
                   <View style={styles.peerCopy}>
                     <Text numberOfLines={1} style={styles.peerName}>{peerName(item)}</Text>
-                    <Text numberOfLines={2} style={styles.peerMeta}>{peerMeta(item)}</Text>
+                    {!!meta && <Text numberOfLines={2} style={styles.peerMeta}>{meta}</Text>}
+                    {(affiliation || !meta) && (
+                      <Text numberOfLines={2} style={styles.peerMeta}>{affiliation || 'Student member'}</Text>
+                    )}
                   </View>
                 </Pressable>
                 <Pressable
@@ -407,11 +382,8 @@ export default function FeedScreen() {
                 avatarUrl={item.author?.profile?.avatarUrl ?? null}
                 content={item.content}
                 imageUrl={item.imageUrl ?? null}
-                likes={item._count?.likes ?? 0}
+                reactionControl={<PostReactionControl post={item} />}
                 comments={item._count?.comments ?? 0}
-                liked={Boolean(item.likedByMe)}
-                likeDisabled={toggleLikeMutation.isPending && toggleLikeMutation.variables?.id === item.id}
-                onLike={() => toggleLikeMutation.mutate(item)}
                 onComment={() => setCommentsPostId(item.id)}
                 onShare={() => setPostToShare(item)}
                 {...posts.actionsFor(item, () => setReportTarget({

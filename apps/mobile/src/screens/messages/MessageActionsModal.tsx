@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import { Feather } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
+import { ReactionPicker, type ReactionKind } from '../shared/Reactions';
 
 type Props = {
   initialContent: string;
   canEdit: boolean;
+  canDelete: boolean;
+  reaction?: ReactionKind | null;
+  onReact: (kind: ReactionKind | null) => void;
   busy: boolean;
   failed: boolean;
   onSave: (content: string) => void;
@@ -15,7 +20,7 @@ type Props = {
 
 const DESTRUCTIVE = '#B42318';
 
-export default function MessageActionsModal({ initialContent, canEdit, busy, failed, onSave, onDelete, onClose }: Props) {
+export default function MessageActionsModal({ initialContent, canEdit, canDelete, reaction, onReact, busy, failed, onSave, onDelete, onClose }: Props) {
   const [stage, setStage] = useState<'actions' | 'edit' | 'delete'>('actions');
   const [draft, setDraft] = useState(initialContent);
   const content = draft.trim();
@@ -31,16 +36,28 @@ export default function MessageActionsModal({ initialContent, canEdit, busy, fai
           </Text>
           {stage === 'actions' && (
             <View>
+              <ReactionPicker selected={reaction} disabled={busy} onSelect={onReact} />
+              {!!initialContent && (
+                <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={async () => {
+                  await Clipboard.setStringAsync(initialContent);
+                  onClose();
+                }}>
+                  <Feather name="copy" size={18} color={colors.text} />
+                  <Text style={styles.optionLabel}>Copy text</Text>
+                </Pressable>
+              )}
               {canEdit && (
-                <Pressable accessibilityRole="button" style={styles.option} onPress={() => setStage('edit')}>
+                <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={() => setStage('edit')}>
                   <Feather name="edit-2" size={18} color={colors.text} />
                   <Text style={styles.optionLabel}>Edit</Text>
                 </Pressable>
               )}
-              <Pressable accessibilityRole="button" style={styles.option} onPress={() => setStage('delete')}>
-                <Feather name="trash-2" size={18} color={DESTRUCTIVE} />
-                <Text style={[styles.optionLabel, styles.destructiveText]}>Delete</Text>
-              </Pressable>
+              {canDelete && (
+                <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={() => setStage('delete')}>
+                  <Feather name="trash-2" size={18} color={DESTRUCTIVE} />
+                  <Text style={[styles.optionLabel, styles.destructiveText]}>Delete</Text>
+                </Pressable>
+              )}
             </View>
           )}
           {stage === 'edit' && (

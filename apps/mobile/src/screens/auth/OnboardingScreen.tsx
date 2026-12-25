@@ -5,9 +5,11 @@ import React, { useState } from 'react';
 import { Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { promptIosPushPermissionAfterSetup } from '@/api/push-notifications';
 import { useAuthStore } from '@/store/auth-store';
 import SplashScreen from '../splash/SplashScreen';
 import ScreenContainer from '../shared/ScreenContainer';
+import BioCharacterCount, { BIO_CHARACTER_LIMIT } from '../shared/BioCharacterCount';
 import ProfileSetupUnavailable from './ProfileSetupUnavailable';
 import { hasCompletedProfileSetup, profileSetupRoute, type ProfileSetupAccount } from './profile-setup';
 import { PROFILE_SETUP_QUERY_KEY, useProfileSetup } from './useProfileSetup';
@@ -38,6 +40,9 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const queryClient = useQueryClient();
   const profileFields = [headline, bio, school, major, graduationYear, city, internshipCompany];
   const filledFields = profileFields.filter((field) => field.trim()).length;
+  const bioEdited = bio !== (profile.bio ?? '');
+  const bioLength = [...bio].length;
+  const bioTooLong = bioEdited && bioLength > BIO_CHARACTER_LIMIT;
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -48,7 +53,7 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
       }
       const { data } = await api.patch<ProfileSetupAccount | null>('/users/me', {
         headline: headline.trim(),
-        bio: bio.trim(),
+        bio: bioEdited ? bio.trim() : undefined,
         school: school.trim(),
         major: major.trim(),
         graduationYear: year,
@@ -71,6 +76,9 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
       if (!useAuthStore.getState().accessToken || current?.id !== updated.id) return;
       queryClient.setQueryData(['me'], updated);
       queryClient.setQueryData(PROFILE_SETUP_QUERY_KEY, updated);
+      if (Platform.OS === 'ios') {
+        void promptIosPushPermissionAfterSetup().catch(() => {});
+      }
     },
     onError: (e: unknown) => {
       const err = e as { response?: { data?: { message?: string | string[] } }; message?: string };
@@ -110,7 +118,10 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
 
         <View style={styles.fields}>
           <SetupField label="Headline" placeholder="e.g. Computer Science Student" value={headline} onChangeText={setHeadline} />
-          <SetupField label="Bio" placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
+          <View>
+            <SetupField label="Bio" placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
+            <BioCharacterCount count={bioLength} edited={bioEdited} />
+          </View>
           <SetupField label="School" placeholder="Enter your university" value={school} onChangeText={setSchool} />
           <SetupField label="Major" placeholder="Enter your major" value={major} onChangeText={setMajor} />
           <SetupField label="Graduation year" placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
@@ -126,10 +137,10 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ disabled: mutation.isPending, busy: mutation.isPending }}
+          accessibilityState={{ disabled: mutation.isPending || bioTooLong, busy: mutation.isPending }}
           onPress={() => mutation.mutate()}
-          disabled={mutation.isPending}
-          style={({ pressed }) => [styles.button, (pressed || mutation.isPending) && styles.buttonDimmed]}
+          disabled={mutation.isPending || bioTooLong}
+          style={({ pressed }) => [styles.button, (pressed || mutation.isPending || bioTooLong) && styles.buttonDimmed]}
         >
           <Text style={styles.buttonText}>{mutation.isPending ? 'Saving…' : 'Complete Profile'}</Text>
         </Pressable>

@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateMeDto } from './dto/users.dto';
+
+const BIO_CHARACTER_LIMIT = 300;
 
 @Injectable()
 export class UsersService {
@@ -25,6 +27,11 @@ export class UsersService {
   async updateMe(userId: string, dto: UpdateMeDto) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { profile: true } });
     if (!user || !user.profile) throw new NotFoundException('Profile not found');
+
+    const bio = dto.bio === user.profile.bio ? undefined : dto.bio;
+    if (typeof bio === 'string' && [...bio].length > BIO_CHARACTER_LIMIT) {
+      throw new BadRequestException(`Bio must be ${BIO_CHARACTER_LIMIT} characters or fewer.`);
+    }
 
     let schoolId: string | undefined;
     if (dto.school) {
@@ -53,7 +60,7 @@ export class UsersService {
         lastName: dto.lastName,
         pronouns: dto.pronouns,
         headline: dto.headline,
-        bio: dto.bio,
+        bio,
         schoolId,
         major: dto.major,
         degree: dto.degree,

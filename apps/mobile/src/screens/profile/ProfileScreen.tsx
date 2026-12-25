@@ -44,11 +44,10 @@ export default function ProfileScreen() {
   const name = `${profile?.firstName ?? ''} ${profile?.lastName ?? ''}`.trim() || 'Internably Member';
   const pronouns = profile?.pronouns?.trim() || 'He/Him';
   const headline = profile?.headline?.trim() || '';
-  const schoolCompany = [profile?.internshipCompany, profile?.school?.name].filter(Boolean).join(' · ');
+  const schoolName = profile?.school?.name?.trim();
   const location = profile?.city?.trim() || '';
   const websiteUrl = profile?.linkedinUrl?.trim() || '';
   const bio = profile?.bio?.trim() || '';
-  const bioLine = [headline, bio].filter(Boolean).join(' ').trim();
   const major = profile?.major?.trim() || '';
   const internshipCompany =
     profile?.company?.name?.trim() ||
@@ -71,7 +70,7 @@ export default function ProfileScreen() {
         })
         .filter((value) => Boolean(value))
     : [];
-  const schoolCompanyLine = [schoolCompany, location].filter(Boolean).join(' · ');
+  const schoolAndCity = [schoolName, location].filter(Boolean).join(' · ');
   const connectionsCount = connectionsQuery.data?.length ?? 0;
 
   async function refreshProfile() {
@@ -286,6 +285,20 @@ export default function ProfileScreen() {
                 <Text style={styles.nameText}>{name}</Text>
                 <Text style={styles.pronouns}>{pronouns}</Text>
               </View>
+              {!!headline && <Text style={styles.headline}>{headline}</Text>}
+              {!!schoolAndCity && <Text style={styles.schoolAndCity}>{schoolAndCity}</Text>}
+              {profile && !schoolName && (
+                <Pressable accessibilityRole="link" onPress={() => router.push('/profile/edit')}>
+                  <Text style={styles.portfolio}>Add university</Text>
+                </Pressable>
+              )}
+              <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>
+                <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => router.push('/profile/edit')} style={styles.editProfileButton}>
+                <Text style={styles.editProfileText}>Edit Profile</Text>
+              </Pressable>
+              {!!bio && <Text style={styles.bio}>{bio}</Text>}
               {!!websiteUrl && (
                 <Pressable
                   onPress={() => {
@@ -297,16 +310,11 @@ export default function ProfileScreen() {
                 </Pressable>
               )}
 
-              {!!bioLine && <Text style={styles.bio}>{bioLine}</Text>}
               {!!major && <Text style={styles.detailLine}>Major: {major}</Text>}
               {!!internshipCompany && <Text style={styles.detailLine}>Internship / Company: {internshipCompany}</Text>}
               {!!interests.length && (
                 <Text style={styles.detailLine}>Interests: {interests.join(', ')}</Text>
               )}
-              <Text style={styles.schoolCompany}>{schoolCompanyLine || 'Southern Company · Alabama Agricultural and Mechanical University · Atlanta Metropolitan Area'}</Text>
-              <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')}>
-                <Text style={styles.connections}>{connectionsCount > 500 ? '500+ peers' : `${connectionsCount} ${connectionsCount === 1 ? 'peer' : 'peers'}`}</Text>
-              </Pressable>
             </View>
           </View>
         }
@@ -516,8 +524,13 @@ const styles = StyleSheet.create({
     ...typography.subtitle,
     lineHeight: 28,
   },
+  headline: {
+    color: '#2B2B2B',
+    ...typography.body,
+    fontWeight: '600',
+  },
   bio: {
-    marginTop: 8,
+    marginTop: spacing.md,
     color: '#2B2B2B',
     ...typography.body,
   },
@@ -527,8 +540,8 @@ const styles = StyleSheet.create({
     ...typography.secondary,
     fontWeight: '500',
   },
-  schoolCompany: {
-    marginTop: 14,
+  schoolAndCity: {
+    marginTop: 4,
     color: '#2B2B2B',
     ...typography.subtitle,
     fontWeight: '500',
@@ -538,6 +551,19 @@ const styles = StyleSheet.create({
     color: '#2D79C7',
     ...typography.sectionHeader,
     fontWeight: '700',
+  },
+  editProfileButton: {
+    marginTop: spacing.md,
+    minHeight: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  editProfileText: {
+    color: colors.primary,
+    ...typography.button,
   },
   logout: {
     marginTop: spacing.lg,

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
 import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -16,6 +16,7 @@ type SuggestedUser = {
     headline?: string | null;
     major?: string | null;
     school?: { name?: string | null } | null;
+    company?: { name?: string | null } | null;
     avatarUrl?: string | null;
   };
 };
@@ -56,6 +57,7 @@ function userHeadline(user: SuggestedUser) {
 }
 
 export default function GrowScreen() {
+  const { section } = useLocalSearchParams<{ section?: string }>();
   const [tab, setTab] = useState<'grow' | 'catchup'>('grow');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -63,6 +65,13 @@ export default function GrowScreen() {
   const qc = useQueryClient();
   const trimmedQuery = query.trim();
   const searching = trimmedQuery.length > 0;
+
+  useEffect(() => {
+    if (section === 'requests') {
+      setTab('catchup');
+      router.setParams({ section: '' });
+    }
+  }, [section]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(trimmedQuery), 300);
@@ -233,7 +242,7 @@ export default function GrowScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search peer"
+            placeholder="Name, school, or company"
             placeholderTextColor="#7A7A7A"
             style={styles.searchInput}
             autoCapitalize="none"
@@ -268,6 +277,8 @@ export default function GrowScreen() {
           alwaysBounceVertical
           refreshControl={refreshControl}
           renderItem={({ item }) => {
+            const affiliation = [item.profile?.school?.name, item.profile?.company?.name].filter(Boolean).join(' · ');
+            const searchDetail = [item.username ? `@${item.username}` : '', affiliation].filter(Boolean).join(' · ');
             const connected = connectedUserIds.has(item.id);
             const requested = outgoingUserIds.has(item.id);
             const incomingRequest = incomingByUserId.get(item.id);
@@ -292,7 +303,7 @@ export default function GrowScreen() {
                 <ConnectionCard
                   name={userName(item)}
                   headline={userHeadline(item)}
-                  mutualText={searching && item.username ? `@${item.username}` : 'Student member'}
+                  mutualText={(searching && searchDetail) || 'Student member'}
                   avatarUrl={item.profile?.avatarUrl ?? null}
                   onConnect={() => {
                     if (connectDisabled) return;

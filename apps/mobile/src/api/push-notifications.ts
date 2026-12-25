@@ -21,6 +21,23 @@ export async function manageIosPushPermission() {
     await Linking.openSettings();
     return;
   }
+  await requestIosPushAlerts();
+}
+
+export async function promptIosPushPermissionAfterSetup() {
+  const session = useAuthStore.getState().accessToken;
+  if (!session) return;
+
+  const permission = await Notifications.getPermissionsAsync();
+  if (permission.granted || !permission.canAskAgain || useAuthStore.getState().accessToken !== session) return;
+
+  await requestIosPushAlerts();
+}
+
+async function requestIosPushAlerts() {
+  const session = useAuthStore.getState().accessToken;
+  if (!session) return;
+
   const result = await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true } });
-  if (result.granted) await registerIosPushDevice();
+  if (result.granted && useAuthStore.getState().accessToken === session) await registerIosPushDevice();
 }

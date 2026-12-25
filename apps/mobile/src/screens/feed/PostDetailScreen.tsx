@@ -1,11 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import { PostCard, colors, spacing, typography } from '@internably/ui/src';
-import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import PostReactionControl from './PostReactionControl';
+import type { ReactionSummary } from '../shared/Reactions';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal from '../shared/ReportModal';
 import CommentsSheet, { type CommentAuthor } from './CommentsSheet';
@@ -18,6 +19,8 @@ type PostDetail = {
   createdAt?: string;
   imageUrl?: string | null;
   likedByMe?: boolean;
+  myReaction?: ReactionSummary['myReaction'];
+  reactionCounts?: ReactionSummary['reactionCounts'];
   author?: {
     id?: string;
     profile?: {
@@ -38,12 +41,11 @@ function postAuthorName(post?: PostDetail | null) {
 }
 
 export default function PostDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, comments } = useLocalSearchParams<{ id: string; comments?: string }>();
   const postId = id ?? '';
-  const [commentsVisible, setCommentsVisible] = useState(false);
+  const [commentsVisible, setCommentsVisible] = useState(comments === '1');
   const [shareVisible, setShareVisible] = useState(false);
   const [reportVisible, setReportVisible] = useState(false);
-  const queryClient = useQueryClient();
 
   const postQuery = useQuery<PostDetail | null>({
     queryKey: ['post', postId],
@@ -57,35 +59,6 @@ export default function PostDetailScreen() {
     queryFn: ResourcesApi.usersMe,
   });
   const posts = usePostActions(meQuery.data?.id);
-
-  const likeMutation = useMutation({
-    mutationFn: async () => {
-      if (post?.likedByMe) await api.delete(`/posts/${postId}/like`);
-      else await api.post(`/posts/${postId}/like`);
-    },
-    onMutate: async () => {
-      await queryClient.cancelQueries({ queryKey: ['post', postId] });
-      const previous = queryClient.getQueryData<PostDetail | null>(['post', postId]);
-      queryClient.setQueryData<PostDetail | null>(['post', postId], (current) => current ? {
-        ...current,
-        likedByMe: !current.likedByMe,
-        _count: {
-          ...current._count,
-          likes: Math.max(0, (current._count?.likes ?? 0) + (current.likedByMe ? -1 : 1)),
-        },
-      } : current);
-      return { previous };
-    },
-    onError: (_error, _variables, context) => {
-      if (context?.previous) queryClient.setQueryData(['post', postId], context.previous);
-    },
-    onSettled: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['post', postId] }),
-        queryClient.invalidateQueries({ queryKey: ['feed'] }),
-      ]);
-    },
-  });
 
   return (
     <ScreenContainer noPadding>
@@ -104,11 +77,8 @@ export default function PostDetailScreen() {
           avatarUrl={post.author?.profile?.avatarUrl ?? null}
           content={post.content}
           imageUrl={post.imageUrl ?? null}
-          likes={post._count?.likes ?? 0}
+          reactionControl={<PostReactionControl post={post} />}
           comments={post._count?.comments ?? 0}
-          liked={Boolean(post.likedByMe)}
-          likeDisabled={likeMutation.isPending}
-          onLike={() => likeMutation.mutate()}
           onComment={() => setCommentsVisible(true)}
           onShare={() => setShareVisible(true)}
           {...posts.actionsFor(post, () => setReportVisible(true))}

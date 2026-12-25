@@ -26,7 +26,7 @@ export default function FeedTopBar({
         <View style={styles.searchWrap}>
           <Feather name="search" size={22} color="#7A7A7A" />
           <TextInput
-            placeholder="Search peer"
+            placeholder="Name, school, or company"
             placeholderTextColor="#7A7A7A"
             value={searchValue}
             onChangeText={onSearchChange}

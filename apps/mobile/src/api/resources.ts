@@ -5,6 +5,7 @@ export type ConversationSummary = {
   updatedAt?: string;
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
+  gifMessagesEnabled?: boolean;
   chatActionsEnabled?: boolean;
   messageActionsEnabled?: boolean;
   peerLastReadAt?: string | null;
@@ -15,7 +16,7 @@ export type ConversationSummary = {
       profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
     };
   }>;
-  messages?: Array<{ content?: string | null; createdAt?: string; type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' }>;
+  messages?: Array<{ content?: string | null; createdAt?: string; type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF' }>;
 };
 
 export type ProfilePeer = {

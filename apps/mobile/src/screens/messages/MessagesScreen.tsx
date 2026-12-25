@@ -6,6 +6,7 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import MessageReadStatus from './MessageReadStatus';
 
 function formatDate(ts?: string) {
   if (!ts) return '';
@@ -119,10 +120,13 @@ export default function MessagesScreen() {
             ? (latest.content ? `Photo · ${latest.content}` : 'Photo')
             : latest?.content ?? 'Start a conversation';
           const date = formatDate(item.messages?.[0]?.createdAt || item.updatedAt);
+          const status = latest && typeof item.hasUnread === 'boolean'
+            ? (item.hasUnread ? 'Unread' : 'Read')
+            : undefined;
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={item.hasUnread ? name + ', unread conversation' : undefined}
+              accessibilityLabel={status ? `${name}, ${status.toLowerCase()} conversation, ${lastMessage}` : undefined}
               onPress={() => router.push(`/messages/${item.id}`)}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
             >
@@ -131,9 +135,11 @@ export default function MessagesScreen() {
                 <View style={styles.rowTop}>
                   <Text numberOfLines={1} style={[styles.name, item.hasUnread && styles.unreadText]}>{name}</Text>
                   {!!date && <Text numberOfLines={1} style={styles.date}>{date}</Text>}
-                  {!!item.hasUnread && <View style={styles.unreadDot} />}
                 </View>
-                <Text numberOfLines={1} style={styles.message}>{lastMessage}</Text>
+                <View style={styles.previewRow}>
+                  <Text numberOfLines={1} style={[styles.message, item.hasUnread && styles.unreadPreview]}>{lastMessage}</Text>
+                  {status && <MessageReadStatus status={status} />}
+                </View>
               </View>
             </Pressable>
           );
@@ -242,14 +248,20 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     fontWeight: '600',
   },
-  message: {
+  previewRow: {
     marginTop: 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  message: {
+    flex: 1,
     color: colors.muted,
     fontSize: 14,
     lineHeight: 20,
   },
   unreadText: { fontWeight: '700' },
-  unreadDot: { width: 8, height: 8, borderRadius: 4, alignSelf: 'center', backgroundColor: colors.primary },
+  unreadPreview: { color: colors.text, fontWeight: '600' },
   date: {
     maxWidth: '40%',
     color: colors.muted,

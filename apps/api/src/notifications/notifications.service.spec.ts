@@ -1,14 +1,15 @@
 import { UnauthorizedException } from '@nestjs/common';
-import { NotificationType } from '@prisma/client';
+import { MessageType, NotificationType, type Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from './notifications.service';
 
 describe('push notifications', () => {
   const deviceToken = 'ExpoPushToken[example-device]';
   const db = {
+    $queryRaw: jest.fn(),
     refreshToken: { findFirst: jest.fn() },
     pushDevice: { upsert: jest.fn(), findMany: jest.fn() },
-    notification: { create: jest.fn() },
+    notification: { create: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   };
   const service = new NotificationsService(db as unknown as PrismaService);
   const provider = process.env.PUSH_PROVIDER;
@@ -41,26 +42,42 @@ describe('push notifications', () => {
 
   it('sends a generic lock-screen alert scoped to the recipient and conversation', async () => {
     process.env.PUSH_PROVIDER = 'expo';
-    db.notification.create.mockResolvedValue({ id: 'notice' });
     db.pushDevice.findMany.mockResolvedValue([{ token: deviceToken, userId: 'viewer' }]);
     const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
 
-    await service.createMany([{
-      userId: 'viewer', type: NotificationType.MESSAGE, title: 'New message', body: 'Private message preview',
-      entityId: 'thread-1', pushData: { kind: 'message', conversationId: 'thread-1' },
-    }]);
+    await service.sendMessagePush(['viewer'], 'thread-1');
 
     expect(db.pushDevice.findMany).toHaveBeenCalledWith({
       where: { userId: { in: ['viewer'] }, session: { is: { revokedAt: null, expiresAt: { gt: expect.any(Date) } } } },
       select: { token: true, userId: true },
     });
-    expect(db.notification.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ body: 'Private message preview' }),
-    }));
     const [, options] = fetch.mock.calls[0];
     expect(JSON.parse(options?.body as string)).toEqual([{
       to: deviceToken, sound: 'default', title: 'Internably', body: 'You have a new message.',
       data: { kind: 'message', conversationId: 'thread-1', recipientId: 'viewer' },
     }]);
+  });
+
+  it('reuses the conversation alert for the first message of the next unread batch', async () => {
+    const tx = db as unknown as Prisma.TransactionClient;
+    const createdAt = new Date('2026-12-26T18:00:00Z');
+    const message = { conversationId: 'thread', senderId: 'peer', content: 'First', createdAt };
+    const key = { userId: 'viewer', type: NotificationType.MESSAGE, entityId: 'thread' };
+    db.notification.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'notice' });
+    await service.recordMessage(tx, ['viewer'], { ...message, type: MessageType.TEXT });
+    expect(db.notification.create).toHaveBeenCalledWith({
+      data: { ...key, actorId: 'peer', createdAt, isRead: false, title: 'New message', body: 'First' },
+    });
+    const later = new Date('2026-12-26T18:01:00Z');
+    await service.recordMessage(tx, ['viewer'], { ...message, type: MessageType.PHOTO, createdAt: later });
+    expect(db.notification.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: key }));
+    expect(db.notification.update).toHaveBeenCalledWith({
+      where: { id: 'notice' },
+      data: {
+        title: 'New photo message', body: 'A connection sent you a photo.', actorId: 'peer', createdAt: later, isRead: false,
+      },
+    });
+    expect(db.notification.create).toHaveBeenCalledTimes(1);
+    expect(db.pushDevice.findMany).not.toHaveBeenCalled();
   });
 });

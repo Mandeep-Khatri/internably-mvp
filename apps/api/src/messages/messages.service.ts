@@ -4,7 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { MessageType, NotificationType, Prisma, type ReactionKind } from '@prisma/client';
+import { MessageType, NotificationType, Prisma, type Message, type ReactionKind } from '@prisma/client';
 import { reactionSelect, summarizeReactions } from '../common/reactions';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -22,6 +22,12 @@ const chatUser = {
 } as const;
 const participant = { userId: true, user: chatUser } as const;
 const membershipSummary = { conversationId: true, userId: true, joinedAt: true, lastReadAt: true } as const;
+
+type MessageRecipient = {
+  userId: string;
+  lastReadAt: Date | null;
+  historyClearedAt: Date | null;
+};
 
 function handleMissingMessage(error: unknown): never {
   if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -207,38 +213,47 @@ export class MessagesService {
   }
 
   async markRead(userId: string, conversationId: string, messageId: string) {
-    const membership = await this.requireMembership(userId, conversationId);
-    const message = await this.prisma.message.findFirst({
-      where: {
-        id: messageId,
-        conversationId,
-        senderId: { not: userId },
-        ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }),
-        conversation: { members: { some: { userId } } },
-      },
-      select: {
-        createdAt: true,
-        conversation: { select: { members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
-      },
-    });
-    if (!message) throw new NotFoundException('Message not found');
+    const recipients = await this.prisma.$transaction(async (tx) => {
+      const [membership] = await this.lockMembers(tx, conversationId, [userId]);
+      if (!membership) throw new NotFoundException('Conversation not found');
+      const incoming = { conversationId, senderId: { not: userId } };
+      const message = await tx.message.findFirst({
+        where: {
+          ...incoming,
+          id: messageId,
+          ...(membership.historyClearedAt && { createdAt: { gt: membership.historyClearedAt } }),
+        },
+        select: {
+          createdAt: true,
+          conversation: { select: { members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
+        },
+      });
+      if (!message) throw new NotFoundException('Message not found');
 
-    // Never clear a newer message that arrived while the read request was in flight.
-    const { count } = await this.prisma.conversationMember.updateMany({
-      where: {
-        conversationId, userId,
-        AND: [
-          { OR: [{ lastReadAt: null }, { lastReadAt: { lt: message.createdAt } }] },
-          { OR: [{ historyClearedAt: null }, { historyClearedAt: { lt: message.createdAt } }] },
-        ],
-      },
-      data: { lastReadAt: message.createdAt },
-    });
-    if (count) {
+      const previousReadAt = membership.lastReadAt ?? message.createdAt;
+      const advanced = !membership.lastReadAt || message.createdAt > previousReadAt;
+      const readThrough = advanced ? message.createdAt : previousReadAt;
+      if (advanced) {
+        await tx.conversationMember.update({
+          where: { conversationId_userId: { conversationId, userId } },
+          data: { lastReadAt: readThrough },
+        });
+      }
+
+      const newer = await tx.message.findFirst({
+        where: { ...incoming, createdAt: { gt: readThrough } },
+        select: { id: true },
+      });
+      // The alert represents the entire unread conversation, even if its first message was read.
+      const { count } = newer ? { count: 0 } : await tx.notification.updateMany({
+        where: { userId, type: NotificationType.MESSAGE, entityId: conversationId, isRead: false },
+        data: { isRead: true },
+      });
       const peers = message.conversation.members;
-      const recipients = peers.length === 1 ? [userId, peers[0].userId] : [userId];
-      this.messagesGateway.emitRead(recipients, conversationId);
-    }
+      if (advanced && peers.length === 1) return [userId, peers[0].userId];
+      return advanced || count ? [userId] : [];
+    });
+    if (recipients.length) this.messagesGateway.emitRead(recipients, conversationId);
     return { ok: true };
   }
 
@@ -292,10 +307,11 @@ export class MessagesService {
     }
 
     const isPostShare = Boolean(sharedPostId);
-    const message = await this.prisma.message.create({
+    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
       data: {
         conversationId,
         senderId: userId,
+        createdAt,
         type: isPostShare ? MessageType.POST_SHARE : MessageType.TEXT,
         content: content || 'Shared a post',
         sharedPostId: sharedPostId ?? null,
@@ -308,84 +324,38 @@ export class MessagesService {
           },
         },
       },
-    });
-
-    await this.notificationsService.createMany(
-      peerIds.map((peerId) => ({
-        userId: peerId,
-        actorId: userId,
-        type: NotificationType.MESSAGE,
-        title: isPostShare ? 'New shared post' : 'New message',
-        body: isPostShare
-          ? 'A connection shared a post with you.'
-          : message.content.length > 80
-            ? message.content.slice(0, 80) + '...'
-            : message.content,
-        entityId: conversationId,
-        pushData: { kind: 'message', conversationId },
-      })),
-    );
-
-    this.emitNotice(peerIds, conversationId, message);
-    return message;
+    }));
   }
 
   async sendPhoto(userId: string, conversationId: string, dto: SendPhotoMessageDto) {
     const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
     const photo = decodeChatPhoto(dto.imageBase64);
-    const message = await this.prisma.message.create({
+    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
       data: {
         conversationId,
         senderId: userId,
+        createdAt,
         type: MessageType.PHOTO,
         content: dto.content?.trim() ?? '',
         photo: { create: photo },
       },
       include: { sender: chatUser },
-    });
-
-    this.emitNotice(peerIds, conversationId, message);
-    // The photo is already durably stored; a push failure should not ask the sender to retry.
-    void this.notificationsService.createMany(
-      peerIds.map((peerId) => ({
-        userId: peerId,
-        actorId: userId,
-        type: NotificationType.MESSAGE,
-        title: 'New photo message',
-        body: 'A connection sent you a photo.',
-        entityId: conversationId,
-        pushData: { kind: 'message', conversationId },
-      })),
-    ).catch(() => this.logger.warn('Could not notify photo message recipients'));
-    return message;
+    }));
   }
 
   async sendGif(userId: string, conversationId: string, gifId: string) {
     const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
-    const message = await this.prisma.message.create({
+    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
       data: {
         conversationId,
         senderId: userId,
+        createdAt,
         type: MessageType.GIF,
         content: 'Sent a GIF',
         gifId,
       },
       include: { sender: chatUser },
-    });
-
-    this.emitNotice(peerIds, conversationId, message);
-    void this.notificationsService.createMany(
-      peerIds.map((peerId) => ({
-        userId: peerId,
-        actorId: userId,
-        type: NotificationType.MESSAGE,
-        title: 'New GIF message',
-        body: 'A connection sent you a GIF.',
-        entityId: conversationId,
-        pushData: { kind: 'message', conversationId },
-      })),
-    ).catch(() => this.logger.warn('Could not notify GIF message recipients'));
-    return message;
+    }));
   }
 
   async photo(userId: string, conversationId: string, messageId: string) {
@@ -422,6 +392,72 @@ export class MessagesService {
       senderId: userId,
       ...(historyClearedAt && { createdAt: { gt: historyClearedAt } }),
     };
+  }
+
+  private lockMembers(tx: Prisma.TransactionClient, conversationId: string, userIds: string[]) {
+    // Send, read, and clear serialize on the same rows. A stable lock order allows messages in both directions.
+    return tx.$queryRaw<MessageRecipient[]>`
+      SELECT "userId", "lastReadAt", "historyClearedAt"
+      FROM "ConversationMember"
+      WHERE "conversationId" = ${conversationId} AND "userId" IN (${Prisma.join(userIds)})
+      ORDER BY "userId"
+      FOR NO KEY UPDATE
+    `;
+  }
+
+  private async sendAndNotify<T extends Message & { sender: Prisma.UserGetPayload<typeof chatUser> }>(
+    conversationId: string,
+    userId: string,
+    peerIds: string[],
+    save: (tx: Prisma.TransactionClient, createdAt: Date) => Promise<T>,
+  ): Promise<T> {
+    const { message, alertRecipients } = await this.prisma.$transaction(async (tx) => {
+      const members = await this.lockMembers(tx, conversationId, [userId, ...peerIds]);
+      if (members.length !== peerIds.length + 1) throw new NotFoundException('Conversation not found');
+
+      const latestMessage = await tx.message.findFirst({
+        where: { conversationId },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      });
+
+      const alertRecipients: string[] = [];
+      for (const member of members) {
+        if (member.userId === userId) continue;
+        const unreadAfter = Math.max(member.lastReadAt?.getTime() ?? 0, member.historyClearedAt?.getTime() ?? 0);
+        const alreadyUnread = latestMessage && latestMessage.createdAt.getTime() > unreadAfter
+          && await tx.message.findFirst({
+            where: {
+              conversationId, senderId: { not: member.userId },
+              createdAt: { gt: new Date(unreadAfter) },
+            },
+            select: { id: true },
+          });
+        if (!alreadyUnread) alertRecipients.push(member.userId);
+      }
+
+      // Timestamp after the locks, and advance even if two writes land in the same millisecond.
+      const [{ now }] = await tx.$queryRaw<{ now: Date }[]>`SELECT clock_timestamp() AS "now"`;
+      const latest = Math.max(
+        latestMessage?.createdAt.getTime() ?? 0,
+        ...members.map(({ historyClearedAt, lastReadAt }) =>
+          Math.max(historyClearedAt?.getTime() ?? 0, lastReadAt?.getTime() ?? 0)),
+      );
+      const message = await save(tx, new Date(Math.max(now.getTime(), latest + 1)));
+      if (alertRecipients.length) {
+        await this.notificationsService.recordMessage(tx, alertRecipients, message);
+      }
+      return { message, alertRecipients };
+    });
+
+    const quietRecipients = peerIds.filter((id) => !alertRecipients.includes(id));
+    if (quietRecipients.length) this.messagesGateway.emitMessageChanged(quietRecipients, conversationId);
+    if (alertRecipients.length) {
+      this.emitNotice(alertRecipients, conversationId, message);
+      void this.notificationsService.sendMessagePush(alertRecipients, conversationId)
+        .catch(() => this.logger.warn('Could not send message push notification'));
+    }
+    return message;
   }
 
   private emitNotice(peerIds: string[], conversationId: string, message: {

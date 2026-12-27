@@ -9,7 +9,6 @@ import { MessageAccessService } from './message-access.service';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkxoAAAAASUVORK5CYII=';
 
 describe('MessagesService', () => {
-  const transaction = { $queryRaw: jest.fn(), notification: { deleteMany: jest.fn() } };
   const prisma = {
     $transaction: jest.fn(),
     block: { findFirst: jest.fn() },
@@ -20,7 +19,7 @@ describe('MessagesService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
     },
-    conversationMember: { findUnique: jest.fn(), updateMany: jest.fn() },
+    conversationMember: { findUnique: jest.fn(), update: jest.fn() },
     message: {
       create: jest.fn(),
       findMany: jest.fn(),
@@ -33,14 +32,26 @@ describe('MessagesService', () => {
     messageReaction: { upsert: jest.fn(), findMany: jest.fn() },
     post: { findUnique: jest.fn() },
   };
-  const notifications = { createMany: jest.fn() };
+  const transaction = {
+    ...prisma,
+    $queryRaw: jest.fn(),
+    notification: { deleteMany: jest.fn(), updateMany: jest.fn() },
+  };
+  const notifications = { recordMessage: jest.fn(), sendMessagePush: jest.fn() };
   const gateway = { emitMessage: jest.fn(), emitRead: jest.fn(), emitHistoryCleared: jest.fn(), emitMessageChanged: jest.fn() };
 
   let service: MessagesService;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
     prisma.$transaction.mockImplementation((run) => run(transaction));
+    transaction.$queryRaw.mockImplementation((sql: TemplateStringsArray, _threadId: string, members: Prisma.Sql) => {
+      if (sql[0].includes('clock_timestamp')) return [{ now: new Date('2026-12-26T18:00:00Z') }];
+      return members.values.map((userId) => ({ userId, lastReadAt: null, historyClearedAt: null }));
+    });
+    transaction.notification.updateMany.mockResolvedValue({ count: 0 });
+    notifications.sendMessagePush.mockResolvedValue(undefined);
+    prisma.message.findFirst.mockResolvedValue(null);
     prisma.conversationMember.findUnique.mockResolvedValue({ historyClearedAt: null });
     service = new MessagesService(
       prisma as unknown as PrismaService,
@@ -67,7 +78,7 @@ describe('MessagesService', () => {
       select: { id: true, content: true, editedAt: true },
     });
     expect(gateway.emitMessageChanged).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
-    expect(notifications.createMany).not.toHaveBeenCalled();
+    expect(notifications.recordMessage).not.toHaveBeenCalled();
   });
 
   it('updates both chat participants after reacting to a visible message', async () => {
@@ -103,16 +114,16 @@ describe('MessagesService', () => {
     prisma.block.findFirst.mockResolvedValueOnce(null);
     const message = { id: 'message', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123' };
     prisma.message.create.mockResolvedValueOnce(message);
-    notifications.createMany.mockResolvedValueOnce(undefined);
 
     await expect(service.sendGif('viewer', 'thread', 'gif123')).resolves.toEqual(message);
     expect(prisma.message.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: { conversationId: 'thread', senderId: 'viewer', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123' },
+      data: { conversationId: 'thread', senderId: 'viewer', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123', createdAt: expect.any(Date) },
     }));
     expect(gateway.emitMessage).toHaveBeenCalledWith(['peer'], expect.objectContaining({
       conversationId: 'thread', messageId: 'message', type: 'GIF',
     }));
-    expect(notifications.createMany).toHaveBeenCalledWith([expect.objectContaining({ userId: 'peer', entityId: 'thread' })]);
+    expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, ['peer'], message);
+    expect(notifications.sendMessagePush).toHaveBeenCalledWith(['peer'], 'thread');
   });
 
   it('rejects a GIF send when the sender is outside the conversation', async () => {
@@ -201,6 +212,7 @@ describe('MessagesService', () => {
     prisma.message.findMany.mockResolvedValueOnce([]);
     prisma.messagePhoto.findFirst.mockResolvedValueOnce(null);
     prisma.message.findFirst.mockResolvedValueOnce(null);
+    transaction.$queryRaw.mockResolvedValueOnce([{ userId: 'viewer', lastReadAt: null, historyClearedAt: cutoff }]);
     await expect(service.messages('viewer', 'thread')).resolves.toEqual([]);
     await expect(service.photo('viewer', 'thread', 'old')).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.markRead('viewer', 'thread', 'old')).rejects.toBeInstanceOf(NotFoundException);
@@ -210,7 +222,7 @@ describe('MessagesService', () => {
       where: expect.objectContaining({ message: expect.objectContaining(scope) }),
     }));
     expect(prisma.message.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(scope) }));
-    expect(prisma.conversationMember.updateMany).not.toHaveBeenCalled();
+    expect(prisma.conversationMember.update).not.toHaveBeenCalled();
   });
 
   it('detects an unread chat even if the most recent message was sent by the viewer', async () => {
@@ -233,31 +245,41 @@ describe('MessagesService', () => {
     }));
   });
 
-  it('advances only the reader’s cursor, through the specified message, without moving it backward', async () => {
+  it('keeps the conversation alert unread until the reader catches up', async () => {
     const createdAt = new Date('2026-12-05T10:01:00Z');
-    prisma.message.findFirst.mockResolvedValue({ createdAt, conversation: { members: [{ userId: 'peer' }] } });
-    prisma.conversationMember.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    prisma.message.findFirst
+      .mockResolvedValueOnce({ createdAt, conversation: { members: [{ userId: 'peer' }] } })
+      .mockResolvedValueOnce({ id: 'newer' });
     await expect(service.markRead('viewer', 'thread', 'seen')).resolves.toEqual({ ok: true });
-    await service.markRead('viewer', 'thread', 'seen');
-    expect(prisma.message.findFirst).toHaveBeenCalledWith({
-      where: { id: 'seen', conversationId: 'thread', senderId: { not: 'viewer' }, conversation: { members: { some: { userId: 'viewer' } } } },
+    expect(prisma.message.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { id: 'seen', conversationId: 'thread', senderId: { not: 'viewer' } },
       select: {
         createdAt: true,
         conversation: { select: { members: { where: { userId: { not: 'viewer' } }, select: { userId: true }, take: 2 } } },
       },
     });
-    expect(prisma.conversationMember.updateMany).toHaveBeenCalledWith({
-      where: {
-        conversationId: 'thread', userId: 'viewer',
-        AND: [
-          { OR: [{ lastReadAt: null }, { lastReadAt: { lt: createdAt } }] },
-          { OR: [{ historyClearedAt: null }, { historyClearedAt: { lt: createdAt } }] },
-        ],
-      },
+    expect(prisma.conversationMember.update).toHaveBeenCalledWith({
+      where: { conversationId_userId: { conversationId: 'thread', userId: 'viewer' } },
       data: { lastReadAt: createdAt },
     });
-    expect(gateway.emitRead).toHaveBeenCalledTimes(1);
+    expect(transaction.notification.updateMany).not.toHaveBeenCalled();
     expect(gateway.emitRead).toHaveBeenCalledWith(['viewer', 'peer'], 'thread');
+  });
+
+  it('clears legacy alerts for a fully read chat without moving the cursor backward', async () => {
+    const lastReadAt = new Date('2026-12-05T10:02:00Z');
+    transaction.$queryRaw.mockResolvedValueOnce([{ userId: 'viewer', lastReadAt, historyClearedAt: null }]);
+    prisma.message.findFirst.mockResolvedValueOnce({
+      createdAt: new Date('2026-12-05T10:01:00Z'), conversation: { members: [{ userId: 'peer' }] },
+    });
+    transaction.notification.updateMany.mockResolvedValueOnce({ count: 1 });
+    await service.markRead('viewer', 'thread', 'older');
+    expect(prisma.conversationMember.update).not.toHaveBeenCalled();
+    expect(transaction.notification.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'viewer', type: 'MESSAGE', entityId: 'thread', isRead: false },
+      data: { isRead: true },
+    });
+    expect(gateway.emitRead).toHaveBeenCalledWith(['viewer'], 'thread');
   });
 
   it('exposes only the other participant’s cursor in a private thread', async () => {
@@ -278,7 +300,6 @@ describe('MessagesService', () => {
   it('does not broadcast a peer receipt in a conversation with more than two participants', async () => {
     const createdAt = new Date('2026-12-07T12:00:00Z');
     prisma.message.findFirst.mockResolvedValueOnce({ createdAt, conversation: { members: [{ userId: 'peer1' }, { userId: 'peer2' }] } });
-    prisma.conversationMember.updateMany.mockResolvedValueOnce({ count: 1 });
     await service.markRead('viewer', 'thread', 'seen');
     expect(gateway.emitRead).toHaveBeenCalledWith(['viewer'], 'thread');
   });
@@ -286,7 +307,7 @@ describe('MessagesService', () => {
   it('does not update the cursor when the requested message is outside the reader’s thread', async () => {
     prisma.message.findFirst.mockResolvedValueOnce(null);
     await expect(service.markRead('viewer', 'thread', 'unavailable')).rejects.toBeInstanceOf(NotFoundException);
-    expect(prisma.conversationMember.updateMany).not.toHaveBeenCalled();
+    expect(prisma.conversationMember.update).not.toHaveBeenCalled();
     expect(gateway.emitRead).not.toHaveBeenCalled();
   });
 
@@ -305,7 +326,6 @@ describe('MessagesService', () => {
     prisma.connection.findUnique.mockResolvedValue({ id: 'connection-1' });
     prisma.block.findFirst.mockResolvedValue(null);
     prisma.message.create.mockResolvedValue({ id: 'message-1', type: 'PHOTO', content: '' });
-    notifications.createMany.mockResolvedValue(undefined);
 
     await expect(service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG })).resolves.toEqual({
       id: 'message-1', type: 'PHOTO', content: '',
@@ -313,7 +333,7 @@ describe('MessagesService', () => {
     await service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG, content: ' Caption ' });
     expect(prisma.message.create).toHaveBeenLastCalledWith(expect.objectContaining({
       data: {
-        conversationId: 'conversation-1', senderId: 'user-a', type: 'PHOTO', content: 'Caption',
+        conversationId: 'conversation-1', senderId: 'user-a', type: 'PHOTO', content: 'Caption', createdAt: expect.any(Date),
         photo: { create: { mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(PNG, 'base64') } },
       },
     }));
@@ -321,7 +341,7 @@ describe('MessagesService', () => {
       conversationId: 'conversation-1', messageId: 'message-1', type: 'PHOTO',
       senderName: 'A connection', senderAvatarUrl: undefined,
     });
-    expect(notifications.createMany).toHaveBeenCalledWith([expect.objectContaining({ body: 'A connection sent you a photo.' })]);
+    expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, ['user-b'], expect.objectContaining({ type: 'PHOTO' }));
   });
 
   it('rejects photo sends from outsiders or blocked connections and rejects unsupported files', async () => {
@@ -366,7 +386,6 @@ describe('MessagesService', () => {
       sharedPostId: 'post-1',
       sharedPost: { id: 'post-1' },
     });
-    notifications.createMany.mockResolvedValue(undefined);
 
     const result = await service.sendMessage('user-a', 'conversation-1', {
       sharedPostId: 'post-1',
@@ -380,13 +399,9 @@ describe('MessagesService', () => {
         }),
       }),
     );
-    expect(notifications.createMany).toHaveBeenCalledWith([
-      expect.objectContaining({
-        userId: 'user-b',
-        actorId: 'user-a',
-        body: 'A connection shared a post with you.',
-      }),
-    ]);
+    expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, ['user-b'], expect.objectContaining({
+      senderId: 'user-a', type: 'POST_SHARE',
+    }));
     expect(result.sharedPostId).toBe('post-1');
     expect(gateway.emitMessage).toHaveBeenCalledWith(['user-b'], {
       conversationId: 'conversation-1',
@@ -419,6 +434,46 @@ describe('MessagesService', () => {
       senderName: 'Test Member',
       senderAvatarUrl: undefined,
     });
+  });
+
+  it('alerts once for a burst of messages and alerts again after the recipient reads the chat', async () => {
+    const firstAt = new Date('2026-12-26T18:00:00Z');
+    const secondAt = new Date('2026-12-26T18:00:00.001Z');
+    const sender = { userId: 'user-a', lastReadAt: null, historyClearedAt: null };
+    const receiver = { userId: 'user-b', lastReadAt: null, historyClearedAt: null };
+    prisma.conversation.findUnique.mockResolvedValue({ members: [sender, receiver] });
+    prisma.connection.findUnique.mockResolvedValue({ id: 'connection' });
+    prisma.block.findFirst.mockResolvedValue(null);
+    prisma.message.create.mockImplementation(async ({ data }) => ({
+      ...data, id: 'message-' + data.createdAt.getTime(),
+    }));
+
+    await service.sendMessage(sender.userId, 'thread', { content: 'First' });
+    prisma.message.findFirst.mockResolvedValueOnce({ createdAt: firstAt }).mockResolvedValueOnce({ id: 'unread' });
+    await service.sendGif(sender.userId, 'thread', 'gif123');
+    expect(notifications.sendMessagePush).toHaveBeenCalledTimes(1);
+    expect(gateway.emitMessage).toHaveBeenCalledTimes(1);
+    expect(gateway.emitMessageChanged).toHaveBeenCalledWith([receiver.userId], 'thread');
+    expect(notifications.recordMessage).toHaveBeenCalledTimes(1);
+    expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, [receiver.userId], expect.objectContaining({
+      content: 'First', createdAt: firstAt,
+    }));
+
+    prisma.message.findFirst.mockResolvedValueOnce({
+      createdAt: secondAt, conversation: { members: [sender] },
+    });
+    await service.markRead(receiver.userId, 'thread', 'seen');
+    transaction.$queryRaw.mockResolvedValueOnce([sender, { ...receiver, lastReadAt: secondAt }]);
+    prisma.message.findFirst.mockResolvedValueOnce({ createdAt: secondAt });
+    await service.sendMessage(sender.userId, 'thread', { content: 'After you read' });
+    expect(notifications.sendMessagePush.mock.calls).toEqual([
+      [[receiver.userId], 'thread'], [[receiver.userId], 'thread'],
+    ]);
+    expect(notifications.recordMessage).toHaveBeenCalledTimes(2);
+    expect(notifications.recordMessage).toHaveBeenNthCalledWith(2, transaction, [receiver.userId], expect.objectContaining({
+      content: 'After you read',
+    }));
+    expect(gateway.emitMessage).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a share when either user has blocked the other', async () => {

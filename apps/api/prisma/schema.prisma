@@ -417,6 +417,7 @@ model Message {
   reactions      MessageReaction[]
 
   @@index([sharedPostId])
+  @@index([conversationId, createdAt])
 }
 
 model MessageReaction {
@@ -454,6 +455,7 @@ model Notification {
   actor          User?            @relation("NotificationActor", fields: [actorId], references: [id], onDelete: SetNull)
 
   @@index([userId, isRead, createdAt])
+  @@index([userId, type, entityId, createdAt])
   @@index([actorId])
 }
 

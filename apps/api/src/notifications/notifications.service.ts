@@ -1,5 +1,5 @@
 import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
-import { NotificationType } from '@prisma/client';
+import { MessageType, NotificationType, type Message, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 type NotificationDetails = {
@@ -12,9 +12,27 @@ export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
   constructor(private readonly prisma: PrismaService) {}
 
-  list(userId: string) {
+  async list(userId: string) {
+    // Group historical message alerts before applying the list limit.
+    const recent = await this.prisma.$queryRaw<{ id: string }[]>`
+      WITH latest_message_alerts AS (
+        SELECT DISTINCT ON ("entityId") "id", "createdAt"
+        FROM "Notification"
+        WHERE "userId" = ${userId} AND "type" = 'MESSAGE' AND "entityId" IS NOT NULL
+        ORDER BY "entityId", "createdAt" DESC, "id" DESC
+      )
+      SELECT "id" FROM (
+        SELECT "id", "createdAt" FROM latest_message_alerts
+        UNION ALL
+        SELECT "id", "createdAt" FROM "Notification"
+        WHERE "userId" = ${userId} AND ("type" <> 'MESSAGE' OR "entityId" IS NULL)
+      ) AS alerts
+      ORDER BY "createdAt" DESC, "id" DESC
+      LIMIT 100
+    `;
+    if (!recent.length) return [];
     return this.prisma.notification.findMany({
-      where: { userId },
+      where: { userId, id: { in: recent.map(({ id }) => id) } },
       include: {
         actor: {
           select: {
@@ -23,8 +41,7 @@ export class NotificationsService {
           },
         },
       },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
   }
 
@@ -96,35 +113,44 @@ export class NotificationsService {
     return notification;
   }
 
-  async createMany(
-    entries: Array<NotificationDetails & {
-      userId: string;
-      type: NotificationType;
-      title: string;
-      body: string;
-      entityId?: string;
-    }>,
+  async recordMessage(
+    tx: Prisma.TransactionClient,
+    recipients: string[],
+    message: Pick<Message, 'conversationId' | 'senderId' | 'type' | 'content' | 'createdAt'>,
   ) {
-    if (entries.length === 0) return { count: 0 };
-    const created = await Promise.all(
-      entries.map((entry) =>
-        this.prisma.notification.create({
-          data: {
-            userId: entry.userId,
-            type: entry.type,
-            title: entry.title,
-            body: entry.body,
-            entityId: entry.entityId,
-            actorId: entry.actorId,
-          },
-        }),
-      ),
-    );
-
-    for (const entry of entries) {
-      await this.sendPushToUsers([entry.userId], entry.title, entry.body, entry.pushData);
+    let title = 'New message';
+    let body = message.content.length > 80 ? message.content.slice(0, 80) + '...' : message.content;
+    if (message.type === MessageType.POST_SHARE) {
+      title = 'New shared post';
+      body = 'A connection shared a post with you.';
+    } else if (message.type === MessageType.PHOTO) {
+      title = 'New photo message';
+      body = 'A connection sent you a photo.';
+    } else if (message.type === MessageType.GIF) {
+      title = 'New GIF message';
+      body = 'A connection sent you a GIF.';
     }
-    return { count: created.length };
+
+    for (const userId of recipients) {
+      const key = { userId, type: NotificationType.MESSAGE, entityId: message.conversationId };
+      const latest = await tx.notification.findFirst({
+        where: key,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true },
+      });
+      const data = { title, body, actorId: message.senderId, createdAt: message.createdAt, isRead: false };
+      if (latest) {
+        await tx.notification.update({ where: { id: latest.id }, data });
+      } else {
+        await tx.notification.create({ data: { ...key, ...data } });
+      }
+    }
+  }
+
+  sendMessagePush(recipients: string[], conversationId: string) {
+    return this.sendPushToUsers(recipients, 'Internably', 'You have a new message.', {
+      kind: 'message', conversationId,
+    });
   }
 
   private async sendPushToUsers(

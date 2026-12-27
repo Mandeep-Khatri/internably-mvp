@@ -3,6 +3,8 @@ export * from './Button';
 export * from './Input';
 export * from './Avatar';
 export * from './PostCard';
+export * from './LinkedText';
+export * from './linked-text';
 export * from './PostPhotoViewer';
 export * from './ProfileHeader';
 export * from './ConnectionCard';

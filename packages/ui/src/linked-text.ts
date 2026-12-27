@@ -1,13 +1,13 @@
 import { find } from 'linkifyjs';
 
-export type PostTextPart = {
+export type LinkedTextPart = {
   text: string;
   start: number;
   url?: string;
 };
 
-export function splitPostText(content: string): PostTextPart[] {
-  const parts: PostTextPart[] = [];
+export function splitLinkedText(content: string): LinkedTextPart[] {
+  const parts: LinkedTextPart[] = [];
   let start = 0;
 
   for (const link of find(content, 'url', { defaultProtocol: 'https' })) {

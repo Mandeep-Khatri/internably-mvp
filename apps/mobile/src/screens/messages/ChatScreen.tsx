@@ -3,7 +3,7 @@ import { Feather } from '@expo/vector-icons';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
-import { Avatar, colors, radius, spacing } from '@internably/ui/src';
+import { Avatar, colors, LinkedText, radius, spacing, splitLinkedText } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { gifApiKey } from '@/api/chat-gifs';
 import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, takeChatPhoto, type ChatPhotoDraft } from '@/api/chat-photos';
@@ -148,6 +148,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     onSuccess: (_, { sentAt }) => {
       lastMarkedReadAt.current = Math.max(sentAt, lastMarkedReadAt.current);
       void qc.invalidateQueries({ queryKey: ['conversations'] });
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
     },
     retry: 1,
   });
@@ -362,6 +363,20 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             const mine = Boolean(meId && authorId === meId);
             const showReactions = () => openReactionPicker(item.id, mine);
             const tapToReact = item.type !== 'PHOTO' && !(item.type === 'POST_SHARE' && item.sharedPost);
+            const caption = item.type === 'POST_SHARE' || item.type === 'GIF' ? '' : item.content;
+            const parts = caption ? splitLinkedText(caption) : [];
+            const hasLinks = parts.some(({ url }) => Boolean(url));
+            const tapBubbleToReact = tapToReact && !hasLinks;
+            const captionStyle = item.type === 'PHOTO' ? [styles.body, styles.photoCaption] : styles.body;
+            const messageText = hasLinks ? (
+              <LinkedText
+                parts={parts}
+                style={captionStyle}
+                linkStyle={styles.messageLink}
+                onPressText={tapToReact ? showReactions : undefined}
+                onLongPress={showReactions}
+              />
+            ) : caption ? <Text style={captionStyle}>{caption}</Text> : null;
             const date = readDate(item.createdAt);
             const older = newestFirst[index + 1];
             const olderDate = readDate(older?.createdAt);
@@ -395,9 +410,10 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       }}
                       collapsable={false}
                       style={[styles.bubble, mine ? styles.outgoingBubble : styles.incomingBubble, item.type === 'POST_SHARE' && styles.shareBubble]}
-                      accessibilityRole={tapToReact ? 'button' : undefined}
-                      accessibilityHint={tapToReact ? 'Choose a reaction' : undefined}
-                      onPress={tapToReact ? showReactions : undefined}
+                      accessible={hasLinks ? false : undefined}
+                      accessibilityRole={tapBubbleToReact ? 'button' : undefined}
+                      accessibilityHint={tapBubbleToReact ? 'Choose a reaction' : undefined}
+                      onPress={tapBubbleToReact ? showReactions : undefined}
                       onLongPress={showReactions}
                     >
                       {item.type === 'POST_SHARE' ? (
@@ -427,7 +443,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                       ) : item.type === 'PHOTO' ? (
                         <>
                           <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} onLongPress={showReactions} />
-                          {!!item.content && <Text style={[styles.body, styles.photoCaption]}>{item.content}</Text>}
+                          {messageText}
                         </>
                       ) : item.type === 'GIF' ? (
                         <ChatGifBubble
@@ -436,7 +452,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                           visible={visible && visibleGifs.has(item.id)}
                           onLongPress={showReactions}
                         />
-                      ) : <Text style={styles.body}>{item.content}</Text>}
+                      ) : messageText}
                       <ReactionCounts summary={item} inBubble />
                     </Pressable>
                     <View style={styles.messageMeta}>
@@ -670,6 +686,7 @@ const styles = StyleSheet.create({
   outgoingBubble: { backgroundColor: '#DDEFD8', borderTopRightRadius: 6 },
   shareBubble: { paddingHorizontal: 4, paddingVertical: 4 },
   body: { color: '#1F2420', fontSize: 15, lineHeight: 21 },
+  messageLink: { color: '#174E9D' },
   photoCaption: { marginTop: spacing.xs },
   gifButtonText: { color: colors.primary, fontSize: 12, fontWeight: '800' },
   messageMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: 3 },

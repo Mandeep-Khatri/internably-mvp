@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Feather } from '@expo/vector-icons';
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { Avatar, ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import PeerSearchField from '../shared/PeerSearchField';
+import PeerSearchResults from '../shared/PeerSearchResults';
 
 type SuggestedUser = {
   id: string;
@@ -60,7 +61,6 @@ export default function GrowScreen() {
   const { section } = useLocalSearchParams<{ section?: string }>();
   const [tab, setTab] = useState<'grow' | 'catchup'>('grow');
   const [query, setQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [refreshing, setRefreshing] = useState({ grow: false, catchup: false });
   const qc = useQueryClient();
   const trimmedQuery = query.trim();
@@ -69,14 +69,10 @@ export default function GrowScreen() {
   useEffect(() => {
     if (section === 'requests') {
       setTab('catchup');
+      setQuery('');
       router.setParams({ section: '' });
     }
   }, [section]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(trimmedQuery), 300);
-    return () => clearTimeout(timer);
-  }, [trimmedQuery]);
 
   const meQuery = useQuery<{ id: string }>({
     queryKey: ['me'],
@@ -87,13 +83,6 @@ export default function GrowScreen() {
   const suggestionsQuery = useQuery<SuggestedUser[]>({
     queryKey: ['suggestions'],
     queryFn: ResourcesApi.usersSuggestions,
-  });
-
-  const searchQuery = useQuery<SuggestedUser[]>({
-    queryKey: ['users-search', debouncedQuery],
-    queryFn: () => ResourcesApi.usersSearch(debouncedQuery),
-    enabled: tab === 'grow' && debouncedQuery.length >= 2,
-    staleTime: 30_000,
   });
 
   const connectionsQuery = useQuery<Connection[]>({
@@ -121,9 +110,7 @@ export default function GrowScreen() {
     onMutate: async (userId) => {
       await qc.cancelQueries({ queryKey: ['connection-requests', 'outgoing'] });
       const previous = qc.getQueryData<ConnectionRequest[]>(['connection-requests', 'outgoing']);
-      const toUser =
-        searchQuery.data?.find((user) => user.id === userId) ??
-        suggestionsQuery.data?.find((user) => user.id === userId);
+      const toUser = suggestionsQuery.data?.find((user) => user.id === userId);
       qc.setQueryData<ConnectionRequest[]>(['connection-requests', 'outgoing'], (current = []) => [
         ...current,
         {
@@ -204,25 +191,15 @@ export default function GrowScreen() {
     }
     return users;
   }, [suggestionsQuery.data, outgoing]);
-  const searchMatchesCurrent = trimmedQuery.length >= 2 && debouncedQuery === trimmedQuery;
-  const candidateUsers = searching
-    ? searchMatchesCurrent
-      ? searchQuery.data ?? []
-      : []
-    : suggestions;
   // Grow also includes cached outgoing requests; filter after combining the sources.
-  const visibleUsers = meId ? candidateUsers.filter((user) => user.id !== meId) : [];
-  const searchPending =
-    searching &&
-    trimmedQuery.length >= 2 &&
-    (!searchMatchesCurrent || searchQuery.isFetching);
+  const visibleUsers = meId ? suggestions.filter((user) => user.id !== meId) : [];
 
   async function refreshNetwork() {
     if (refreshing[tab]) return;
     setRefreshing((current) => ({ ...current, [tab]: true }));
     try {
       const queries = tab === 'grow'
-        ? [meQuery, connectionsQuery, outgoingQuery, incomingQuery, searchMatchesCurrent ? searchQuery : suggestionsQuery]
+        ? [meQuery, connectionsQuery, outgoingQuery, incomingQuery, suggestionsQuery]
         : [incomingQuery, groupsQuery];
       await Promise.all(queries.map(({ refetch }) => refetch({ cancelRefetch: false })));
     } finally {
@@ -237,18 +214,7 @@ export default function GrowScreen() {
   return (
     <ScreenContainer noPadding scroll={false}>
       <View style={styles.headerRow}>
-        <View style={styles.searchWrap}>
-          <Feather name="search" size={22} color="#7A7A7A" />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Name, school, or company"
-            placeholderTextColor="#7A7A7A"
-            style={styles.searchInput}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-        </View>
+        <PeerSearchField value={query} onChangeText={setQuery} />
         <View style={styles.logoWrap}>
           <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.9}>
             <Text style={styles.brandIntern}>Intern</Text>
@@ -257,16 +223,20 @@ export default function GrowScreen() {
         </View>
       </View>
 
-      <View style={styles.segmented}>
-        <Pressable onPress={() => setTab('grow')} style={[styles.segmentItem, tab === 'grow' && styles.segmentItemActive]}>
-          <Text style={[styles.segmentText, tab === 'grow' && styles.segmentTextActive]}>Grow</Text>
-        </Pressable>
-        <Pressable onPress={() => setTab('catchup')} style={[styles.segmentItem, tab === 'catchup' && styles.segmentItemActive]}>
-          <Text style={[styles.segmentText, tab === 'catchup' && styles.segmentTextActive]}>Check in</Text>
-        </Pressable>
-      </View>
+      {!searching && (
+        <View style={styles.segmented}>
+          <Pressable onPress={() => setTab('grow')} style={[styles.segmentItem, tab === 'grow' && styles.segmentItemActive]}>
+            <Text style={[styles.segmentText, tab === 'grow' && styles.segmentTextActive]}>Grow</Text>
+          </Pressable>
+          <Pressable onPress={() => setTab('catchup')} style={[styles.segmentItem, tab === 'catchup' && styles.segmentItemActive]}>
+            <Text style={[styles.segmentText, tab === 'catchup' && styles.segmentTextActive]}>Check in</Text>
+          </Pressable>
+        </View>
+      )}
 
-      {tab === 'grow' ? (
+      {searching ? (
+        <PeerSearchResults term={trimmedQuery} pullToRefresh />
+      ) : tab === 'grow' ? (
         <FlatList
           key="grow-list"
           data={visibleUsers}
@@ -277,8 +247,6 @@ export default function GrowScreen() {
           alwaysBounceVertical
           refreshControl={refreshControl}
           renderItem={({ item }) => {
-            const affiliation = [item.profile?.school?.name, item.profile?.company?.name].filter(Boolean).join(' · ');
-            const searchDetail = [item.username ? `@${item.username}` : '', affiliation].filter(Boolean).join(' · ');
             const connected = connectedUserIds.has(item.id);
             const requested = outgoingUserIds.has(item.id);
             const incomingRequest = incomingByUserId.get(item.id);
@@ -303,7 +271,7 @@ export default function GrowScreen() {
                 <ConnectionCard
                   name={userName(item)}
                   headline={userHeadline(item)}
-                  mutualText={(searching && searchDetail) || 'Student member'}
+                  mutualText="Student member"
                   avatarUrl={item.profile?.avatarUrl ?? null}
                   onConnect={() => {
                     if (connectDisabled) return;
@@ -321,26 +289,12 @@ export default function GrowScreen() {
               </View>
             );
           }}
-          ListHeaderComponent={
-            <Text style={styles.sectionTitle}>
-              {searching ? 'Search results' : 'People you may know from your student network'}
-            </Text>
-          }
+          ListHeaderComponent={<Text style={styles.sectionTitle}>People you may know from your student network</Text>}
           ListEmptyComponent={
             meQuery.isPending ? (
               <ActivityIndicator color={colors.primary} />
             ) : !meId ? (
               <Text style={styles.emptyText}>Unable to load your profile. Please try again.</Text>
-            ) : searching ? (
-              trimmedQuery.length < 2 ? (
-                <Text style={styles.emptyText}>Type at least 2 characters to search for a member.</Text>
-              ) : searchPending ? (
-                <ActivityIndicator color={colors.primary} />
-              ) : searchQuery.isError ? (
-                <Text style={styles.emptyText}>Unable to search members. Please try again.</Text>
-              ) : (
-                <Text style={styles.emptyText}>No members found with that name or username.</Text>
-              )
             ) : suggestionsQuery.isLoading ? (
               <ActivityIndicator color={colors.primary} />
             ) : (
@@ -419,26 +373,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E4DFD4',
     backgroundColor: colors.background,
-  },
-  searchWrap: {
-    flex: 1,
-    minHeight: 48,
-    borderWidth: 0,
-    borderRadius: 24,
-    backgroundColor: '#DCDCDC',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    gap: 6,
-  },
-  searchInput: {
-    flex: 1,
-    alignSelf: 'stretch',
-    color: '#2E2E2E',
-    fontSize: 17,
-    fontWeight: '400',
-    paddingVertical: 10,
-    textAlignVertical: 'center',
   },
   logoWrap: {
     width: 136,

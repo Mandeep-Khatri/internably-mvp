@@ -91,6 +91,7 @@ export default function LiveMessages({ children }: PropsWithChildren) {
       if (!threadId) return;
       void qc.invalidateQueries({ queryKey: ['conversations'] });
       void qc.invalidateQueries({ queryKey: ['conversation', threadId] });
+      void qc.invalidateQueries({ queryKey: ['notifications'] });
     });
     socket.on('conversation:cleared', (event: unknown) => {
       if (!active || !isChatClearNotice(event)) return;

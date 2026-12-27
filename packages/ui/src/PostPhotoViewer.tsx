@@ -5,7 +5,7 @@ import { fitPostPhoto, type PhotoSize } from './post-photo-layout';
 import { INITIAL_POST_PHOTO_ZOOM, MAX_POST_PHOTO_ZOOM, movePostPhoto } from './post-photo-zoom';
 import { colors, radius, spacing } from './theme';
 
-type ImageProps = { uri: string; size: PhotoSize; onLoad: (event: ImageLoadEvent) => void; onError: () => void };
+type ImageProps = { uri: string; label: string; size: PhotoSize; onLoad: (event: ImageLoadEvent) => void; onError: () => void };
 
 function touchFrame({ nativeEvent }: GestureResponderEvent) {
   const [first, second] = nativeEvent.touches;
@@ -19,7 +19,7 @@ function touchFrame({ nativeEvent }: GestureResponderEvent) {
   };
 }
 
-function TouchZoomPhoto({ uri, size, viewport, onLoad, onError }: ImageProps & { viewport: PhotoSize }) {
+function TouchZoomPhoto({ uri, label, size, viewport, onLoad, onError }: ImageProps & { viewport: PhotoSize }) {
   const [values] = React.useState(() => ({ scale: new Animated.Value(1), x: new Animated.Value(0), y: new Animated.Value(0) }));
   const zoom = React.useRef(INITIAL_POST_PHOTO_ZOOM);
   const previous = React.useRef<ReturnType<typeof touchFrame>>(null);
@@ -46,7 +46,7 @@ function TouchZoomPhoto({ uri, size, viewport, onLoad, onError }: ImageProps & {
     <View style={styles.touchViewport} {...responder.panHandlers}>
       <View pointerEvents="none">
         <Animated.Image
-          accessibilityLabel="Post photo"
+          accessibilityLabel={label}
           resizeMode="contain"
           source={{ uri }}
           style={[size, { transform: [{ translateX: values.x }, { translateY: values.y }, { scale: values.scale }] }]}
@@ -58,7 +58,12 @@ function TouchZoomPhoto({ uri, size, viewport, onLoad, onError }: ImageProps & {
   );
 }
 
-export function PostPhotoViewer({ uri, initialSize, onClose }: { uri: string; initialSize?: PhotoSize; onClose: () => void }) {
+export function PostPhotoViewer({ uri, label = 'Post photo', initialSize, onClose }: {
+  uri: string;
+  label?: string;
+  initialSize?: PhotoSize;
+  onClose: () => void;
+}) {
   const [viewport, setViewport] = React.useState<PhotoSize>();
   const [photo, setPhoto] = React.useState(initialSize);
   const [loadFailed, setLoadFailed] = React.useState(false);
@@ -94,10 +99,11 @@ export function PostPhotoViewer({ uri, initialSize, onClose }: { uri: string; in
                   showsHorizontalScrollIndicator={false}
                   showsVerticalScrollIndicator={false}
                 >
-                  <Image accessibilityLabel="Post photo" source={{ uri }} style={size} resizeMode="contain" onLoad={onLoad} onError={onError} />
+                  <Image accessibilityLabel={label} source={{ uri }} style={size} resizeMode="contain" onLoad={onLoad} onError={onError} />
                 </ScrollView>
               ) : (
-                <TouchZoomPhoto key={`${viewport.width}×${viewport.height}`} uri={uri} viewport={viewport} size={size} onLoad={onLoad} onError={onError} />
+                <TouchZoomPhoto key={`${viewport.width}×${viewport.height}`} uri={uri} label={label}
+                  viewport={viewport} size={size} onLoad={onLoad} onError={onError} />
               )
             )}
           </View>

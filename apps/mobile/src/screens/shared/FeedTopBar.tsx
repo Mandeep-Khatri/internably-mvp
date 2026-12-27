@@ -1,7 +1,8 @@
 import { Feather } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, typography } from '@internably/ui/src';
+import PeerSearchField from './PeerSearchField';
 
 type FeedTopBarProps = {
   searchValue: string;
@@ -23,18 +24,7 @@ export default function FeedTopBar({
   return (
     <View style={styles.wrap}>
       <View style={styles.row}>
-        <View style={styles.searchWrap}>
-          <Feather name="search" size={22} color="#7A7A7A" />
-          <TextInput
-            placeholder="Name, school, or company"
-            placeholderTextColor="#7A7A7A"
-            value={searchValue}
-            onChangeText={onSearchChange}
-            style={styles.searchInput}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-        </View>
+        <PeerSearchField value={searchValue} onChangeText={onSearchChange} />
 
         <View style={styles.brandWrap}>
           <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
@@ -81,26 +71,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-  },
-  searchWrap: {
-    flex: 1,
-    minHeight: 48,
-    borderWidth: 0,
-    borderRadius: 24,
-    backgroundColor: '#DCDCDC',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    gap: 6,
-  },
-  searchInput: {
-    flex: 1,
-    alignSelf: 'stretch',
-    color: '#2E2E2E',
-    fontSize: 17,
-    fontWeight: '400',
-    paddingVertical: 10,
-    textAlignVertical: 'center',
   },
   brandWrap: {
     width: 136,

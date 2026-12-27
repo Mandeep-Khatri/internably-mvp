@@ -6,13 +6,22 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
-import MessageReadStatus from './MessageReadStatus';
 
-function formatDate(ts?: string) {
-  if (!ts) return '';
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+function formatMessageTimestamp(timestamp?: string) {
+  if (!timestamp) return undefined;
+  const messageDate = new Date(timestamp);
+  if (!Number.isFinite(messageDate.getTime())) return undefined;
+  const today = new Date();
+  return {
+    date: messageDate.toDateString() === today.toDateString()
+      ? undefined
+      : messageDate.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          ...(messageDate.getFullYear() !== today.getFullYear() && { year: 'numeric' }),
+        }),
+    time: messageDate.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+  };
 }
 
 function latestActivity(conversation: Conversation) {
@@ -119,14 +128,14 @@ export default function MessagesScreen() {
           const lastMessage = latest?.type === 'PHOTO'
             ? (latest.content ? `Photo · ${latest.content}` : 'Photo')
             : latest?.content ?? 'Start a conversation';
-          const date = formatDate(item.messages?.[0]?.createdAt || item.updatedAt);
-          const status = latest && typeof item.hasUnread === 'boolean'
-            ? (item.hasUnread ? 'Unread' : 'Read')
-            : undefined;
+          const timestamp = formatMessageTimestamp(latest?.createdAt);
+          const label = [name, item.hasUnread && 'Unread conversation', lastMessage, timestamp?.date, timestamp?.time]
+            .filter(Boolean)
+            .join(', ');
           return (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={status ? `${name}, ${status.toLowerCase()} conversation, ${lastMessage}` : undefined}
+              accessibilityLabel={label}
               onPress={() => router.push(`/messages/${item.id}`)}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
             >
@@ -134,11 +143,11 @@ export default function MessagesScreen() {
               <View style={styles.mainCol}>
                 <View style={styles.rowTop}>
                   <Text numberOfLines={1} style={[styles.name, item.hasUnread && styles.unreadText]}>{name}</Text>
-                  {!!date && <Text numberOfLines={1} style={styles.date}>{date}</Text>}
+                  {timestamp && <Text numberOfLines={1} style={styles.timestamp}>{timestamp.date ?? timestamp.time}</Text>}
                 </View>
                 <View style={styles.previewRow}>
                   <Text numberOfLines={1} style={[styles.message, item.hasUnread && styles.unreadPreview]}>{lastMessage}</Text>
-                  {status && <MessageReadStatus status={status} />}
+                  {timestamp?.date && <Text numberOfLines={1} style={styles.timestamp}>{timestamp.time}</Text>}
                 </View>
               </View>
             </Pressable>
@@ -262,7 +271,7 @@ const styles = StyleSheet.create({
   },
   unreadText: { fontWeight: '700' },
   unreadPreview: { color: colors.text, fontWeight: '600' },
-  date: {
+  timestamp: {
     maxWidth: '40%',
     color: colors.muted,
     fontSize: 12,

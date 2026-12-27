@@ -72,7 +72,8 @@ export default function NotificationsScreen() {
 
   async function openNotification(item: NotificationItem, destination: ReturnType<typeof inAppNotificationDestination>) {
     const tap = ++latestTap.current;
-    if (!item.isRead) markRead.mutate(item.id);
+    const opensChat = item.type === 'MESSAGE' && destination;
+    if (!item.isRead && !opensChat) markRead.mutate(item.id);
     if (!destination) return;
 
     const isCurrentTap = () => tap === latestTap.current && navigation.isFocused();

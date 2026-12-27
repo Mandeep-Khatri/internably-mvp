@@ -27,6 +27,9 @@ export type ProfilePeer = {
     lastName?: string | null;
     headline?: string | null;
     avatarUrl?: string | null;
+    major?: string | null;
+    school?: { name?: string | null } | null;
+    company?: { name?: string | null } | null;
   } | null;
 };
 
@@ -85,7 +88,9 @@ export const ResourcesApi = {
     await api.get<ProfilePeer[]>(`/users/${encodeURIComponent(id)}/peers`, { params: { mutual }, signal })
   ).data,
   updateMe: async (payload: Record<string, unknown>) => (await api.patch('/users/me', payload)).data,
-  usersSearch: async (q: string) => (await api.get('/users/search', { params: { q } })).data,
+  usersSearch: async (q: string, signal?: AbortSignal) => (
+    await api.get<ProfilePeer[]>('/users/search', { params: { q }, signal })
+  ).data,
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,
   createPost: async (payload: { content: string; imageUrl?: string; groupId?: string }) =>
     (await api.post('/posts', payload)).data,

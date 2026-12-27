@@ -1,0 +1,14 @@
+name: Upload Internably 1.0.1 build 21 to TestFlight
+on:
+  push:
+    branches:
+      - release/internably-1.0.1-build-21-testflight
+    paths:
+      - apps/mobile/.eas/workflows/upload-internably-build-21.yml
+jobs:
+  upload_ios:
+    name: Upload iOS build 21
+    type: submit
+    params:
+      build_id: e66367b7-f7e8-47f7-95fc-e1833bc986b4
+      profile: production

@@ -1,0 +1,14 @@
+name: Build Internably iOS 1.0.2
+on:
+  push:
+    branches:
+      - release/internably-1.0.2-ios
+    paths:
+      - apps/mobile/.eas/workflows/build-internably-1.0.2-ios.yml
+jobs:
+  build_ios:
+    name: Build iOS 1.0.2
+    type: build
+    params:
+      platform: ios
+      profile: production

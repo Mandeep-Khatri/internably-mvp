@@ -1,18 +1,19 @@
-import { Body, Controller, Delete, Get, Header, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import { SetReactionDto } from '../common/reactions';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { CreateConversationDto, EditMessageDto, MarkConversationReadDto, SendGifMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
 import { MessagesService } from './messages.service';
+import { GroupChatGuard } from './group-chat.guard';
 
 @Controller()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, GroupChatGuard)
 export class MessagesController {
   constructor(private readonly messagesService: MessagesService) {}
 
   @Get('conversations')
-  conversations(@CurrentUser() user: { sub: string }) {
-    return this.messagesService.conversations(user.sub);
+  conversations(@CurrentUser() user: { sub: string }, @Headers('x-internably-chat-groups') groups?: string) {
+    return this.messagesService.conversations(user.sub, groups === '1');
   }
 
   @Post('conversations')

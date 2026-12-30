@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { MessageType, NotificationType, Prisma, type Message, type ReactionKind } from '@prisma/client';
 import { reactionSelect, summarizeReactions } from '../common/reactions';
+import { lockMessagingUsers, messagingBlocks } from '../common/messaging-pair';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EditMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
@@ -47,15 +49,15 @@ export class MessagesService {
     private readonly messageAccess: MessageAccessService,
   ) {}
 
-  async conversations(userId: string) {
+  async conversations(userId: string, includeGroups = true) {
     const conversations = await this.prisma.conversation.findMany({
-      where: { members: { some: { userId } } },
+      where: { members: { some: { userId } }, ...(!includeGroups && { groupKey: null }) },
       include: {
         members: { select: { ...membershipSummary, user: chatUser, historyClearedAt: true } },
         messages: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          include: { sharedPost: { select: { id: true } } },
+          include: { sender: chatUser, sharedPost: { select: { id: true } } },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -81,7 +83,11 @@ export class MessagesService {
       const latest = latestIncoming.get(conversation.id);
       const ownMembership = conversation.members.find((member) => member.userId === userId);
       return {
-        ...conversation,
+        id: conversation.id,
+        createdAt: conversation.createdAt,
+        kind: conversation.groupKey || conversation.members.length > 2 ? 'GROUP' : 'DIRECT',
+        title: conversation.title,
+        messages: conversation.messages,
         members: conversation.members.map(({ conversationId, userId, joinedAt, lastReadAt, user }) =>
           ({ conversationId, userId, joinedAt, lastReadAt, user })),
         photoMessagesEnabled: true,
@@ -98,12 +104,16 @@ export class MessagesService {
   async conversation(userId: string, conversationId: string) {
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, members: { some: { userId } } },
-      select: { id: true, members: { select: { ...participant, lastReadAt: true } } },
+      select: { id: true, groupKey: true, title: true, members: { select: { ...participant, lastReadAt: true } } },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
-    const peer = conversation.members.length === 2 ? conversation.members.find((member) => member.userId !== userId) : undefined;
+    const isGroup = Boolean(conversation.groupKey) || conversation.members.length > 2;
+    const peer = !isGroup && conversation.members.length === 2
+      ? conversation.members.find((member) => member.userId !== userId) : undefined;
     return {
       id: conversation.id,
+      kind: isGroup ? 'GROUP' : 'DIRECT',
+      title: conversation.title,
       members: conversation.members.map(({ userId, user }) => ({ userId, user })),
       photoMessagesEnabled: true,
       gifMessagesEnabled: true,
@@ -138,31 +148,16 @@ export class MessagesService {
 
   async createConversation(userId: string, peerId: string) {
     await this.messageAccess.assertCanMessage(userId, peerId);
-
-    const candidates = await this.prisma.conversation.findMany({
-      where: {
-        AND: [
-          { members: { some: { userId } } },
-          { members: { some: { userId: peerId } } },
-        ],
-      },
-      include: { members: { select: membershipSummary } },
-    });
-    const existing = candidates.find(
-      (conversation) =>
-        conversation.members.length === 2 &&
-        conversation.members.some((member) => member.userId === userId) &&
-        conversation.members.some((member) => member.userId === peerId),
-    );
-    if (existing) return existing;
-
-    return this.prisma.conversation.create({
-      data: {
-        members: {
-          create: [{ userId }, { userId: peerId }],
-        },
-      },
-      include: { members: { select: membershipSummary } },
+    return this.prisma.$transaction(async (tx) => {
+      await lockMessagingUsers(tx, [userId, peerId]);
+      const blocked = await tx.block.findFirst({ where: messagingBlocks(userId, [peerId]), select: { id: true } });
+      if (blocked) throw new ForbiddenException('Messaging is unavailable');
+      const conversation = await this.messageAccess.findDirect(tx, userId, peerId)
+        ?? await this.messageAccess.createDirect(tx, userId, peerId);
+      return tx.conversation.findUniqueOrThrow({
+        where: { id: conversation.id },
+        select: { id: true, createdAt: true, members: { select: membershipSummary } },
+      });
     });
   }
 
@@ -225,7 +220,7 @@ export class MessagesService {
         },
         select: {
           createdAt: true,
-          conversation: { select: { members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
+          conversation: { select: { groupKey: true, members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
         },
       });
       if (!message) throw new NotFoundException('Message not found');
@@ -250,7 +245,7 @@ export class MessagesService {
         data: { isRead: true },
       });
       const peers = message.conversation.members;
-      if (advanced && peers.length === 1) return [userId, peers[0].userId];
+      if (advanced && !message.conversation.groupKey && peers.length === 1) return [userId, peers[0].userId];
       return advanced || count ? [userId] : [];
     });
     if (recipients.length) this.messagesGateway.emitRead(recipients, conversationId);
@@ -411,9 +406,20 @@ export class MessagesService {
     peerIds: string[],
     save: (tx: Prisma.TransactionClient, createdAt: Date) => Promise<T>,
   ): Promise<T> {
-    const { message, alertRecipients } = await this.prisma.$transaction(async (tx) => {
-      const members = await this.lockMembers(tx, conversationId, [userId, ...peerIds]);
-      if (members.length !== peerIds.length + 1) throw new NotFoundException('Conversation not found');
+    const { message, alertRecipients, recipients, isGroup } = await this.prisma.$transaction(async (tx) => {
+      const conversation = await tx.conversation.findUnique({ where: { id: conversationId }, select: { groupKey: true } });
+      const isGroup = Boolean(conversation?.groupKey);
+      let recipients = peerIds;
+      if (isGroup) {
+        // Use the same lock as invitation acceptance before taking the member snapshot.
+        await tx.$queryRaw`SELECT "id" FROM "Conversation" WHERE "id" = ${conversationId} FOR NO KEY UPDATE`;
+        const members = await tx.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+        recipients = members.map((member) => member.userId).filter((id) => id !== userId);
+      }
+      const members = await this.lockMembers(tx, conversationId, [userId, ...recipients]);
+      if (members.length !== recipients.length + 1) throw new NotFoundException('Conversation not found');
+      const blocked = await tx.block.findFirst({ where: messagingBlocks(userId, recipients), select: { id: true } });
+      if (blocked) throw new ForbiddenException('Messaging is unavailable');
 
       const latestMessage = await tx.message.findFirst({
         where: { conversationId },
@@ -447,14 +453,17 @@ export class MessagesService {
       if (alertRecipients.length) {
         await this.notificationsService.recordMessage(tx, alertRecipients, message);
       }
-      return { message, alertRecipients };
+      return { message, alertRecipients, recipients, isGroup };
     });
 
-    const quietRecipients = peerIds.filter((id) => !alertRecipients.includes(id));
+    const quietRecipients = recipients.filter((id) => !alertRecipients.includes(id));
     if (quietRecipients.length) this.messagesGateway.emitMessageChanged(quietRecipients, conversationId);
     if (alertRecipients.length) {
-      this.emitNotice(alertRecipients, conversationId, message);
-      void this.notificationsService.sendMessagePush(alertRecipients, conversationId)
+      this.emitNotice(alertRecipients, conversationId, message, isGroup);
+      const push = isGroup
+        ? this.notificationsService.sendMessagePush(alertRecipients, conversationId, true)
+        : this.notificationsService.sendMessagePush(alertRecipients, conversationId);
+      void push
         .catch(() => this.logger.warn('Could not send message push notification'));
     }
     return message;
@@ -467,16 +476,18 @@ export class MessagesService {
       username: string | null;
       profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
     } | null;
-  }) {
+  }, isGroup: boolean) {
     const sender = message.sender;
     const senderName = [sender?.profile?.firstName, sender?.profile?.lastName]
       .map((part) => part?.trim()).filter(Boolean).join(' ') || sender?.username || 'A connection';
-    this.messagesGateway.emitMessage(peerIds, {
+    const notice = {
       conversationId,
       messageId: message.id,
       type: message.type,
       senderName,
       senderAvatarUrl: sender?.profile?.avatarUrl,
-    });
+    };
+    if (isGroup) this.messagesGateway.emitGroupMessage(peerIds, notice);
+    else this.messagesGateway.emitMessage(peerIds, notice);
   }
 }

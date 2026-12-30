@@ -30,8 +30,8 @@ describe('push notifications', () => {
     });
     expect(db.pushDevice.upsert).toHaveBeenCalledWith(expect.objectContaining({
       where: { token: deviceToken },
-      create: { userId: 'viewer', sessionId: 'session', token: deviceToken, platform: 'ios' },
-      update: { userId: 'viewer', sessionId: 'session', lastSeenAt: expect.any(Date), platform: 'ios' },
+      create: { userId: 'viewer', sessionId: 'session', token: deviceToken, platform: 'ios', supportsChatGroups: false },
+      update: { userId: 'viewer', sessionId: 'session', lastSeenAt: expect.any(Date), platform: 'ios', supportsChatGroups: false },
     }));
 
     await expect(service.registerPushToken('viewer', undefined, deviceToken, 'ios')).rejects.toBeInstanceOf(UnauthorizedException);
@@ -56,6 +56,14 @@ describe('push notifications', () => {
       to: deviceToken, sound: 'default', title: 'Internably', body: 'You have a new message.',
       data: { kind: 'message', conversationId: 'thread-1', recipientId: 'viewer' },
     }]);
+  });
+
+  it('sends group pushes only to devices that support group chats', async () => {
+    db.pushDevice.findMany.mockResolvedValue([]);
+    await service.sendMessagePush(['viewer'], 'group-1', true);
+    expect(db.pushDevice.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ supportsChatGroups: true }),
+    }));
   });
 
   it('reuses the conversation alert for the first message of the next unread batch', async () => {

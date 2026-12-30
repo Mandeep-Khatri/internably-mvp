@@ -255,7 +255,7 @@ describe('MessagesService', () => {
       where: { id: 'seen', conversationId: 'thread', senderId: { not: 'viewer' } },
       select: {
         createdAt: true,
-        conversation: { select: { members: { where: { userId: { not: 'viewer' } }, select: { userId: true }, take: 2 } } },
+        conversation: { select: { groupKey: true, members: { where: { userId: { not: 'viewer' } }, select: { userId: true }, take: 2 } } },
       },
     });
     expect(prisma.conversationMember.update).toHaveBeenCalledWith({
@@ -319,6 +319,21 @@ describe('MessagesService', () => {
       ForbiddenException,
     );
     expect(prisma.conversation.create).not.toHaveBeenCalled();
+  });
+
+  it('allows messages after a non-peer request is accepted, while still enforcing blocks', async () => {
+    prisma.conversation.findUnique.mockResolvedValue({
+      allowsNonPeerMessages: true,
+      members: [{ userId: 'user-a' }, { userId: 'user-b' }],
+    });
+    prisma.message.create.mockResolvedValue({ id: 'accepted-message', content: 'Hello', type: 'TEXT' });
+
+    await expect(service.sendMessage('user-a', 'thread', { content: 'Hello' })).resolves.toMatchObject({ id: 'accepted-message' });
+    expect(prisma.connection.findUnique).not.toHaveBeenCalled();
+
+    prisma.block.findFirst.mockResolvedValueOnce({ id: 'blocked' });
+    await expect(service.sendMessage('user-a', 'thread', { content: 'Hello' })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.message.create).toHaveBeenCalledTimes(1);
   });
 
   it('sends photos with optional captions and never broadcasts the image bytes', async () => {

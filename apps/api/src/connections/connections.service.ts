@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { NotificationType } from '@prisma/client';
+import { NotificationType, type Prisma } from '@prisma/client';
+import { lockMessagingUsers, messagingPair } from '../common/messaging-pair';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -78,16 +79,22 @@ export class ConnectionsService {
 
   async block(userId: string, targetUserId: string, reason: string) {
     if (userId === targetUserId) throw new BadRequestException('Cannot block yourself');
-    await this.prisma.block.upsert({
+    return this.prisma.$transaction(async (tx) => {
+      const users = await lockMessagingUsers(tx, [userId, targetUserId]);
+      if (users.length !== 2) throw new NotFoundException('User not found');
+      return this.blockInTransaction(tx, userId, targetUserId, reason);
+    });
+  }
+
+  async blockInTransaction(tx: Prisma.TransactionClient, userId: string, targetUserId: string, reason: string) {
+    await tx.block.upsert({
       where: { blockerId_blockedId: { blockerId: userId, blockedId: targetUserId } },
       update: { reason },
       create: { blockerId: userId, blockedId: targetUserId, reason },
     });
 
-    const userAId = userId < targetUserId ? userId : targetUserId;
-    const userBId = userId < targetUserId ? targetUserId : userId;
-    await this.prisma.connection.deleteMany({ where: { userAId, userBId } });
-    await this.prisma.connectionRequest.deleteMany({
+    await tx.connection.deleteMany({ where: messagingPair(userId, targetUserId) });
+    await tx.connectionRequest.deleteMany({
       where: {
         OR: [
           { fromUserId: userId, toUserId: targetUserId },
@@ -95,6 +102,15 @@ export class ConnectionsService {
         ],
       },
     });
+    const pending = {
+      status: 'PENDING' as const,
+      OR: [
+        { senderId: userId, recipientId: targetUserId },
+        { senderId: targetUserId, recipientId: userId },
+      ],
+    };
+    await tx.directMessageRequest.updateMany({ where: pending, data: { status: 'DECLINED' } });
+    await tx.chatGroupInvitation.updateMany({ where: pending, data: { status: 'DECLINED' } });
 
     return { success: true };
   }

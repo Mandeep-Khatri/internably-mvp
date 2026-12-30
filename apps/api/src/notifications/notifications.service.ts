@@ -12,13 +12,16 @@ export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
   constructor(private readonly prisma: PrismaService) {}
 
-  async list(userId: string) {
+  async list(userId: string, includeGroups = true) {
     // Group historical message alerts before applying the list limit.
     const recent = await this.prisma.$queryRaw<{ id: string }[]>`
       WITH latest_message_alerts AS (
         SELECT DISTINCT ON ("entityId") "id", "createdAt"
         FROM "Notification"
         WHERE "userId" = ${userId} AND "type" = 'MESSAGE' AND "entityId" IS NOT NULL
+          AND (${includeGroups} OR NOT EXISTS (
+            SELECT 1 FROM "Conversation" c WHERE c.id = "Notification"."entityId" AND c."groupKey" IS NOT NULL
+          ))
         ORDER BY "entityId", "createdAt" DESC, "id" DESC
       )
       SELECT "id" FROM (
@@ -59,7 +62,7 @@ export class NotificationsService {
     });
   }
 
-  async registerPushToken(userId: string, sessionId: string | undefined, token: string, platform?: string) {
+  async registerPushToken(userId: string, sessionId: string | undefined, token: string, platform?: string, supportsChatGroups = false) {
     if (!sessionId) throw new UnauthorizedException('Refresh your session to enable push notifications');
     const session = await this.prisma.refreshToken.findFirst({
       where: { id: sessionId, userId, revokedAt: null, expiresAt: { gt: new Date() } },
@@ -73,6 +76,7 @@ export class NotificationsService {
         userId,
         sessionId,
         platform,
+        supportsChatGroups,
         lastSeenAt: new Date(),
       },
       create: {
@@ -80,6 +84,7 @@ export class NotificationsService {
         sessionId,
         token,
         platform,
+        supportsChatGroups,
       },
       select: { id: true },
     });
@@ -147,10 +152,10 @@ export class NotificationsService {
     }
   }
 
-  sendMessagePush(recipients: string[], conversationId: string) {
+  sendMessagePush(recipients: string[], conversationId: string, group = false) {
     return this.sendPushToUsers(recipients, 'Internably', 'You have a new message.', {
       kind: 'message', conversationId,
-    });
+    }, group);
   }
 
   private async sendPushToUsers(
@@ -158,6 +163,7 @@ export class NotificationsService {
     title: string,
     body: string,
     data?: Record<string, string>,
+    group = false,
   ) {
     if (userIds.length === 0) return;
     const provider = (process.env.PUSH_PROVIDER || 'mock').toLowerCase();
@@ -165,6 +171,7 @@ export class NotificationsService {
       where: {
         userId: { in: userIds },
         session: { is: { revokedAt: null, expiresAt: { gt: new Date() } } },
+        ...(group && { supportsChatGroups: true }),
       },
       select: { token: true, userId: true },
     });

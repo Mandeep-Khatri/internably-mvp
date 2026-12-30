@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { NotificationsService } from './notifications.service';
@@ -10,8 +10,8 @@ export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
   @Get()
-  list(@CurrentUser() user: { sub: string }) {
-    return this.notificationsService.list(user.sub);
+  list(@CurrentUser() user: { sub: string }, @Headers('x-internably-chat-groups') groups?: string) {
+    return this.notificationsService.list(user.sub, groups === '1');
   }
 
   @Patch(':id/read')
@@ -25,8 +25,9 @@ export class NotificationsController {
   }
 
   @Post(['push-device', 'push-token'])
-  registerPushToken(@CurrentUser() user: { sub: string; sid?: string }, @Body() dto: RegisterPushTokenDto) {
-    return this.notificationsService.registerPushToken(user.sub, user.sid, dto.token, dto.platform);
+  registerPushToken(@CurrentUser() user: { sub: string; sid?: string }, @Body() dto: RegisterPushTokenDto,
+    @Headers('x-internably-chat-groups') groups?: string) {
+    return this.notificationsService.registerPushToken(user.sub, user.sid, dto.token, dto.platform, groups === '1');
   }
 
   @Delete('push-token')

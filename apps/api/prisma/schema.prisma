@@ -49,6 +49,12 @@ enum MessageType {
   GIF
 }
 
+enum MessagingRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
 enum GroupType {
   SCHOOL
   CITY
@@ -95,6 +101,10 @@ model User {
   commentReactions   CommentReaction[]
   messageReactions   MessageReaction[]
   conversations      ConversationMember[]
+  sentMessageRequests DirectMessageRequest[] @relation("MessageRequestSender")
+  messageRequests     DirectMessageRequest[] @relation("MessageRequestRecipient")
+  sentChatInvites     ChatGroupInvitation[] @relation("ChatInviteSender")
+  chatInvites         ChatGroupInvitation[] @relation("ChatInviteRecipient")
   messages           Message[]
   notifications      Notification[]       @relation("NotificationRecipient")
   notificationsSent  Notification[]       @relation("NotificationActor")
@@ -381,8 +391,13 @@ model Block {
 model Conversation {
   id          String               @id @default(cuid())
   createdAt   DateTime             @default(now())
+  directKey   String?              @unique
+  groupKey    String?              @unique
+  title       String?
+  allowsNonPeerMessages Boolean    @default(false)
   members     ConversationMember[]
   messages    Message[]
+  invites     ChatGroupInvitation[]
 }
 
 model ConversationMember {
@@ -396,6 +411,38 @@ model ConversationMember {
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([conversationId, userId])
+  @@index([userId])
+}
+
+model DirectMessageRequest {
+  id          String @id @default(cuid())
+  pairKey     String @unique
+  senderId    String
+  recipientId String
+  content     String
+  status      MessagingRequestStatus @default(PENDING)
+  createdAt   DateTime @default(now())
+  sender      User @relation("MessageRequestSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient   User @relation("MessageRequestRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, status, createdAt])
+  @@index([senderId])
+}
+
+model ChatGroupInvitation {
+  id             String @id @default(cuid())
+  conversationId String
+  senderId       String
+  recipientId    String
+  status         MessagingRequestStatus @default(PENDING)
+  createdAt      DateTime @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         User @relation("ChatInviteSender", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient      User @relation("ChatInviteRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, recipientId])
+  @@index([recipientId, status, createdAt])
+  @@index([senderId])
 }
 
 model Message {
@@ -460,6 +507,7 @@ model Notification {
 }
 
 model PushDevice {
+  supportsChatGroups Boolean @default(false)
   id             String   @id @default(cuid())
   userId         String
   sessionId      String?

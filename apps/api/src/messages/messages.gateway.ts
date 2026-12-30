@@ -63,6 +63,11 @@ export class MessagesGateway implements OnGatewayInit<Namespace>, OnGatewayConne
     this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('message:received', notice);
   }
 
+  emitGroupMessage(recipientIds: string[], notice: MessageNotice) {
+    if (!recipientIds.length) return;
+    this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('group-message:received', notice);
+  }
+
   emitRead(recipientIds: string[], conversationId: string) {
     if (!recipientIds.length) return;
     this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('conversation:read', { conversationId });
@@ -71,6 +76,11 @@ export class MessagesGateway implements OnGatewayInit<Namespace>, OnGatewayConne
   emitMessageChanged(recipientIds: string[], conversationId: string) {
     if (!recipientIds.length) return;
     this.namespace?.to(recipientIds.map((id) => this.userRoom(id))).emit('message:changed', { conversationId });
+  }
+
+  emitMessagingRequests(userIds: string[]) {
+    if (!userIds.length) return;
+    this.namespace?.to(userIds.map((id) => this.userRoom(id))).emit('messaging:requests-changed');
   }
 
   emitHistoryCleared(userId: string, conversationId: string, clearedAt: string) {

@@ -508,7 +508,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   )}
                   <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
                     {isGroup && !mine && firstInGroup && <Text style={styles.groupSender}>{name}</Text>}
-                    <SwipeToReply onReply={canReply ? () => startReply(item.id) : undefined}>
+                    <SwipeToReply direction={mine ? 'left' : 'right'} onReply={canReply ? () => startReply(item.id) : undefined}>
                       <Pressable
                         ref={(bubble) => {
                           if (bubble) messageBubbles.current.set(item.id, bubble);

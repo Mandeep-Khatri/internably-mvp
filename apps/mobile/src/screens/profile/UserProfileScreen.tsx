@@ -4,7 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import React from 'react';
 import { Alert, FlatList, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, spacing, typography } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { memberReportStatusKey, ResourcesApi } from '@/api/resources';
 import { profileDisplayName } from '@/lib/profile-fields';
 import ProfileContent, { profileColors, type DisplayProfile } from './ProfileContent';
 import ScreenContainer from '../shared/ScreenContainer';
@@ -29,6 +29,17 @@ type OutgoingConnectionRequest = {
   toUserId: string;
   toUser?: UserProfileResponse;
 };
+
+type ConnectionEdge = {
+  userAId?: string;
+  userBId?: string;
+  userA?: { id: string } | null;
+  userB?: { id: string } | null;
+};
+
+function connectionIncludes(edge: ConnectionEdge, memberId: string) {
+  return edge.userAId === memberId || edge.userBId === memberId || edge.userA?.id === memberId || edge.userB?.id === memberId;
+}
 
 function ProfileMessageButton({ onPress }: { onPress: () => void }) {
   return (
@@ -63,7 +74,17 @@ export default function UserProfileScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
-  const connectionsQuery = useQuery<any[]>({
+  const viewerId = meQuery.data?.id;
+  const canReportMember = Boolean(viewerId && viewerId !== userId);
+  const reportStatus = useQuery({
+    queryKey: memberReportStatusKey(viewerId, userId),
+    queryFn: ({ signal }) => ResourcesApi.memberReportStatus(userId, signal),
+    enabled: canReportMember && userQuery.isSuccess && menuOpen,
+    staleTime: 0,
+    retry: false,
+  });
+  const memberReported = reportStatus.data?.reported === true;
+  const connectionsQuery = useQuery<ConnectionEdge[]>({
     queryKey: ['connections'],
     queryFn: ResourcesApi.connections,
   });
@@ -103,11 +124,15 @@ export default function UserProfileScreen() {
     },
   });
   const removeMutation = useMutation({
-    mutationFn: async () => ResourcesApi.removeConnection(userId),
-    onSuccess: async () => {
+    mutationFn: ResourcesApi.removeConnection,
+    onSuccess: async (_, removedPeerId) => {
+      await qc.cancelQueries({ queryKey: ['connections'] });
+      qc.setQueryData<ConnectionEdge[]>(['connections'], (edges) =>
+        edges?.filter((edge) => !connectionIncludes(edge, removedPeerId)),
+      );
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['connections'] }),
-        qc.invalidateQueries({ queryKey: ['user', userId] }),
+        qc.invalidateQueries({ queryKey: ['user', removedPeerId] }),
         qc.invalidateQueries({ queryKey: ['profile-peers'] }),
       ]);
       Alert.alert('Removed', 'Peer removed from your network.');
@@ -141,10 +166,8 @@ export default function UserProfileScreen() {
   });
   const profile = userQuery.data?.profile;
   const name = profileDisplayName(profile, userQuery.data?.username);
-  const connections = connectionsQuery.data ?? [];
-  const isConnected = connections.some(
-    (edge) => edge.userAId === userId || edge.userBId === userId || edge.userA?.id === userId || edge.userB?.id === userId,
-  );
+  const isConnected = Boolean(connectionsQuery.data?.some((edge) => connectionIncludes(edge, userId)));
+  const canRemovePeer = isConnected && Boolean(meQuery.data?.id && meQuery.data.id !== userId);
   const isRequested = (outgoingQuery.data ?? []).some((request) => request.toUserId === userId);
   const connectDisabled = isConnected || isRequested || connectMutation.isPending;
   const peersCount = userQuery.data?.connectionsCount;
@@ -194,19 +217,18 @@ export default function UserProfileScreen() {
             >
               <Text style={styles.menuText}>Share profile</Text>
             </Pressable>
-            <Pressable
-              onPress={() => {
-                setMenuOpen(false);
-                if (isConnected) {
-                  removeMutation.mutate();
-                } else {
-                  Alert.alert('Not connected', 'You are not connected with this user.');
-                }
-              }}
-              style={styles.menuItem}
-            >
-              <Text style={styles.menuText}>Remove peer</Text>
-            </Pressable>
+            {canRemovePeer && (
+              <Pressable
+                disabled={removeMutation.isPending}
+                onPress={() => {
+                  setMenuOpen(false);
+                  removeMutation.mutate(userId);
+                }}
+                style={styles.menuItem}
+              >
+                <Text style={styles.menuText}>Remove peer</Text>
+              </Pressable>
+            )}
             <Pressable
               onPress={() => {
                 setMenuOpen(false);
@@ -216,15 +238,20 @@ export default function UserProfileScreen() {
             >
               <Text style={styles.menuText}>Block</Text>
             </Pressable>
-            {!!meQuery.data?.id && meQuery.data.id !== userId && (
+            {canReportMember && (
               <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: memberReported }}
+                disabled={memberReported}
                 onPress={() => {
                   setMenuOpen(false);
                   setReportVisible(true);
                 }}
                 style={styles.menuItem}
               >
-                <Text style={styles.reportMenuText}>Report member</Text>
+                <Text style={[styles.reportMenuText, memberReported && styles.reportedMenuText]}>
+                  {memberReported ? 'Reported' : 'Report member'}
+                </Text>
               </Pressable>
             )}
           </View>
@@ -409,6 +436,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '700',
+  },
+  reportedMenuText: {
+    color: colors.muted,
   },
   content: {
     alignSelf: 'center',

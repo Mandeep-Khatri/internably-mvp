@@ -1,5 +1,6 @@
 import { Feather } from '@expo/vector-icons';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
@@ -14,7 +15,7 @@ import {
   View,
 } from 'react-native';
 import { colors, spacing } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { memberReportStatusKey, ResourcesApi } from '@/api/resources';
 
 export type ReportTarget = {
   type: 'post' | 'user';
@@ -26,6 +27,13 @@ type ReportModalProps = {
   visible: boolean;
   target: ReportTarget | null;
   onClose: () => void;
+};
+
+type ReportSubmission = {
+  target: ReportTarget;
+  reporterId?: string;
+  reason: string;
+  details?: string;
 };
 
 const REASONS = [
@@ -53,6 +61,7 @@ function errorMessage(error: unknown) {
 export default function ReportModal({ visible, target, onClose }: ReportModalProps) {
   const [reason, setReason] = useState('');
   const [details, setDetails] = useState('');
+  const client = useQueryClient();
 
   useEffect(() => {
     if (!visible) {
@@ -61,24 +70,47 @@ export default function ReportModal({ visible, target, onClose }: ReportModalPro
     }
   }, [visible]);
 
+  async function markMemberReported(submission: ReportSubmission) {
+    if (submission.target.type !== 'user' || !submission.reporterId) return;
+    const key = memberReportStatusKey(submission.reporterId, submission.target.id);
+    await client.cancelQueries({ queryKey: key, exact: true });
+    client.setQueryData(key, { reported: true });
+  }
+
   const reportMutation = useMutation({
-    mutationFn: async () => {
-      if (!target || !reason) throw new Error('Choose a reason for the report.');
-      const payload = { reason, details: details.trim() || undefined };
+    mutationFn: ({ target, reason, details }: ReportSubmission) => {
+      const payload = { reason, details };
       if (target.type === 'post') return ResourcesApi.reportPost(target.id, payload);
       return ResourcesApi.reportUser(target.id, payload);
     },
-    onSuccess: () => {
+    onSuccess: async (_data, submission) => {
+      await markMemberReported(submission);
       onClose();
       Alert.alert(
         'Report submitted',
         'Thank you for helping keep Internably safe. Our moderation team will review it.',
       );
     },
-    onError: (error: unknown) => {
+    onError: async (error: unknown, submission) => {
+      if (submission.target.type === 'user' && isAxiosError(error) && error.response?.status === 409) {
+        await markMemberReported(submission);
+        onClose();
+        Alert.alert('Already reported', 'Your report is waiting for review.');
+        return;
+      }
       Alert.alert('Unable to submit report', errorMessage(error));
     },
   });
+
+  function submit() {
+    if (!target || !reason || reportMutation.isPending) return;
+    reportMutation.mutate({
+      target,
+      reporterId: client.getQueryData<{ id: string }>(['me'])?.id,
+      reason,
+      details: details.trim() || undefined,
+    });
+  }
 
   function close() {
     if (!reportMutation.isPending) onClose();
@@ -171,12 +203,12 @@ export default function ReportModal({ visible, target, onClose }: ReportModalPro
                   <Text style={styles.cancelText}>Cancel</Text>
                 </Pressable>
                 <Pressable
-                  disabled={!reason || reportMutation.isPending}
-                  onPress={() => reportMutation.mutate()}
+                  disabled={!target || !reason || reportMutation.isPending}
+                  onPress={submit}
                   style={[
                     styles.button,
                     styles.submitButton,
-                    (!reason || reportMutation.isPending) && styles.disabled,
+                    (!target || !reason || reportMutation.isPending) && styles.disabled,
                   ]}
                 >
                   <Text style={styles.submitText}>

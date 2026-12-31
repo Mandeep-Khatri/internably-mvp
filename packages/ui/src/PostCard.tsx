@@ -54,12 +54,12 @@ export function PostLikeButton({
           accessibilityState={{ selected: liked, disabled }}
           disabled={disabled}
           onPress={onLike}
-          style={[styles.likeTarget, disabled && styles.disabledAction]}
+          style={[styles.likeTarget, styles.likeIconTarget, disabled && styles.disabledAction]}
         >
           {heart}
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`View ${likeCount} ${likes === 1 ? 'reaction' : 'reactions'}`}
-          onPress={onPressCount} style={styles.likeTarget}>
+          onPress={onPressCount} style={[styles.likeTarget, styles.likeCountTarget]}>
           <Text style={styles.actionCount}>{likeCount}</Text>
         </Pressable>
       </View>
@@ -396,7 +396,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.xs,
   },
-  likeTarget: { minHeight: 44, minWidth: 34, alignItems: 'center', justifyContent: 'center' },
+  likeTarget: { minHeight: 44, minWidth: 34, justifyContent: 'center' },
+  likeIconTarget: { alignItems: 'flex-end' },
+  likeCountTarget: { alignItems: 'flex-start' },
   actionText: {
     color: colors.text,
     ...typography.secondary,

@@ -13,7 +13,19 @@ export function replyPreview(message: ReplySource) {
   }
 }
 
-export function isReplySwipe(dx: number, dy: number, distance: number) {
-  const horizontal = Math.abs(dx);
+export type ReplySwipeDirection = 'left' | 'right';
+
+export function isReplySwipe(dx: number, dy: number, distance: number, direction: ReplySwipeDirection) {
+  const horizontal = direction === 'right' ? dx : -dx;
   return horizontal >= distance && horizontal > Math.abs(dy) * 1.4;
+}
+
+export const REPLY_SWIPE_DISTANCE = 34;
+
+export function completesReplySwipe(
+  initial: { dx: number; dy: number },
+  rest: { dx: number; dy: number },
+  direction: ReplySwipeDirection,
+) {
+  return isReplySwipe(initial.dx + rest.dx, initial.dy + rest.dy, REPLY_SWIPE_DISTANCE, direction);
 }

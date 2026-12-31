@@ -3,6 +3,8 @@ import type { MentionTag } from '@internably/ui/src';
 import type { ReactionSummary } from '../screens/shared/Reactions';
 
 export const incomingConnectionRequestsKey = ['connection-requests', 'incoming'] as const;
+export const memberReportStatusKey = (viewerId: string | undefined, memberId: string) =>
+  ['member-report-status', viewerId, memberId] as const;
 
 type ConversationUser = {
   id: string;
@@ -208,6 +210,8 @@ export const ResourcesApi = {
   postById: async (id: string) => (await api.get<PostSummary | null>(`/posts/${id}`)).data,
   reportPost: async (id: string, payload: { reason: string; details?: string }) =>
     (await api.post(`/reports/posts/${id}`, payload)).data,
+  memberReportStatus: async (id: string, signal?: AbortSignal) =>
+    (await api.get<{ reported: boolean }>(`/reports/users/${encodeURIComponent(id)}/status`, { signal })).data,
   reportUser: async (id: string, payload: { reason: string; details?: string }) =>
     (await api.post(`/reports/users/${id}`, payload)).data,
   adminReports: async () => (await api.get('/admin/reports')).data,

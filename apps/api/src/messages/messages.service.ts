@@ -110,7 +110,7 @@ export class MessagesService {
       where: { id: conversationId, members: { some: { userId } } },
       select: {
         id: true, groupKey: true, title: true, groupPhoto: { select: { id: true } },
-        members: { select: { ...participant, lastReadAt: true } },
+        members: { select: { ...participant, joinedAt: true, lastReadAt: true } },
       },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
@@ -122,7 +122,9 @@ export class MessagesService {
       kind: isGroup ? 'GROUP' : 'DIRECT',
       title: conversation.title,
       ...(conversation.groupKey && { photoId: conversation.groupPhoto?.id ?? null }),
-      members: conversation.members.map(({ userId, user }) => ({ userId, user })),
+      members: conversation.members.map(({ userId, user, joinedAt, lastReadAt }) => ({
+        userId, user, ...(isGroup && { joinedAt, lastReadAt }),
+      })),
       photoMessagesEnabled: true,
       gifMessagesEnabled: true,
       chatActionsEnabled: true,
@@ -228,7 +230,7 @@ export class MessagesService {
         },
         select: {
           createdAt: true,
-          conversation: { select: { groupKey: true, members: { where: { userId: { not: userId } }, select: { userId: true }, take: 2 } } },
+          conversation: { select: { members: { where: { userId: { not: userId } }, select: { userId: true } } } },
         },
       });
       if (!message) throw new NotFoundException('Message not found');
@@ -252,9 +254,8 @@ export class MessagesService {
         where: { userId, type: NotificationType.MESSAGE, entityId: conversationId, isRead: false },
         data: { isRead: true },
       });
-      const peers = message.conversation.members;
-      if (advanced && !message.conversation.groupKey && peers.length === 1) return [userId, peers[0].userId];
-      return advanced || count ? [userId] : [];
+      if (advanced) return [userId, ...message.conversation.members.map((member) => member.userId)];
+      return count ? [userId] : [];
     });
     if (recipients.length) this.messagesGateway.emitRead(recipients, conversationId);
     return { ok: true };

@@ -296,7 +296,7 @@ describe('MessagesService', () => {
       where: { id: 'seen', conversationId: 'thread', senderId: { not: 'viewer' } },
       select: {
         createdAt: true,
-        conversation: { select: { groupKey: true, members: { where: { userId: { not: 'viewer' } }, select: { userId: true }, take: 2 } } },
+        conversation: { select: { members: { where: { userId: { not: 'viewer' } }, select: { userId: true } } } },
       },
     });
     expect(prisma.conversationMember.update).toHaveBeenCalledWith({
@@ -338,11 +338,22 @@ describe('MessagesService', () => {
     await expect(service.conversation('nonmember', 'thread')).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('does not broadcast a peer receipt in a conversation with more than two participants', async () => {
+  it('includes per-member read cursors in an authorized group conversation', async () => {
+    const joinedAt = new Date('2026-12-06T12:00:00Z');
+    const lastReadAt = new Date('2026-12-07T12:00:00Z');
+    const members = [
+      { userId: 'viewer', user: { id: 'viewer' }, joinedAt, lastReadAt: null },
+      { userId: 'peer', user: { id: 'peer' }, joinedAt, lastReadAt },
+    ];
+    prisma.conversation.findFirst.mockResolvedValue({ id: 'thread', groupKey: 'group', members });
+    await expect(service.conversation('viewer', 'thread')).resolves.toMatchObject({ kind: 'GROUP', members });
+  });
+
+  it('broadcasts an advanced group read cursor to all current members', async () => {
     const createdAt = new Date('2026-12-07T12:00:00Z');
     prisma.message.findFirst.mockResolvedValueOnce({ createdAt, conversation: { members: [{ userId: 'peer1' }, { userId: 'peer2' }] } });
     await service.markRead('viewer', 'thread', 'seen');
-    expect(gateway.emitRead).toHaveBeenCalledWith(['viewer'], 'thread');
+    expect(gateway.emitRead).toHaveBeenCalledWith(['viewer', 'peer1', 'peer2'], 'thread');
   });
 
   it('does not update the cursor when the requested message is outside the reader’s thread', async () => {

@@ -12,6 +12,10 @@ import { CreateReportDto } from './dto/reports.dto';
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async reportedUserStatus(reporterId: string, reportedUserId: string) {
+    return { reported: Boolean(await this.findOpenUserReport(reporterId, reportedUserId)) };
+  }
+
   async reportUser(
     reporterId: string,
     reportedUserId: string,
@@ -27,15 +31,7 @@ export class ReportsService {
     });
     if (!reportedUser) throw new NotFoundException('User not found');
 
-    const existing = await this.prisma.report.findFirst({
-      where: {
-        reporterId,
-        reportedUserId,
-        postId: null,
-        status: ReportStatus.OPEN,
-      },
-      select: { id: true },
-    });
+    const existing = await this.findOpenUserReport(reporterId, reportedUserId);
     if (existing) {
       throw new ConflictException('You already submitted a report for this user');
     }
@@ -82,6 +78,13 @@ export class ReportsService {
         details: dto.details?.trim() || null,
       },
       select: { id: true, status: true, createdAt: true },
+    });
+  }
+
+  private findOpenUserReport(reporterId: string, reportedUserId: string) {
+    return this.prisma.report.findFirst({
+      where: { reporterId, reportedUserId, postId: null, status: ReportStatus.OPEN },
+      select: { id: true },
     });
   }
 }

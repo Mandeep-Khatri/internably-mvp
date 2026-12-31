@@ -59,4 +59,21 @@ describe('ReportsService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(prisma.report.create).not.toHaveBeenCalled();
   });
+
+  it('only returns a flag for the current viewer’s open member report', async () => {
+    prisma.report.findFirst
+      .mockResolvedValueOnce({ id: 'report-existing' })
+      .mockResolvedValueOnce(null);
+
+    await expect(service.reportedUserStatus('user-a', 'user-b')).resolves.toEqual({ reported: true });
+    await expect(service.reportedUserStatus('user-c', 'user-b')).resolves.toEqual({ reported: false });
+    expect(prisma.report.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { reporterId: 'user-a', reportedUserId: 'user-b', postId: null, status: 'OPEN' },
+      select: { id: true },
+    });
+    expect(prisma.report.findFirst).toHaveBeenNthCalledWith(2, {
+      where: { reporterId: 'user-c', reportedUserId: 'user-b', postId: null, status: 'OPEN' },
+      select: { id: true },
+    });
+  });
 });

@@ -8,16 +8,16 @@ const PEER_EXPIRY_MS = 4_500;
 export function useChatTyping(conversationId: string, visible: boolean) {
   const { socket } = useLiveMessages();
   const session = useRef<{ activity: () => void; stop: () => void } | null>(null);
-  const [typingConversation, setTypingConversation] = useState<string | null>(null);
+  const [typing, setTyping] = useState<{ conversationId: string; userIds: string[] }>();
 
   useEffect(() => {
-    setTypingConversation(null);
+    setTyping(undefined);
     if (!socket || !conversationId || !visible) return;
 
     let lastPing: number | undefined;
     let sentTyping = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let peerTimer: ReturnType<typeof setTimeout> | undefined;
+    const peerTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const relay = (isTyping: boolean) => {
       if (socket.connected) socket.emit('conversation:typing', { conversationId, isTyping });
     };
@@ -37,41 +37,58 @@ export function useChatTyping(conversationId: string, visible: boolean) {
         relay(true);
       }
     };
-    const clearPeer = () => {
-      clearTimeout(peerTimer);
-      setTypingConversation(null);
+    const updatePeers = () => setTyping({ conversationId, userIds: [...peerTimers.keys()] });
+    const clearPeer = (userId: string) => {
+      const timer = peerTimers.get(userId);
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      peerTimers.delete(userId);
+      updatePeers();
     };
-    const onPeerTyping = (event?: { conversationId?: unknown; isTyping?: unknown }) => {
-      if (event?.conversationId !== conversationId || typeof event.isTyping !== 'boolean') return;
-      clearTimeout(peerTimer);
-      setTypingConversation(event.isTyping ? conversationId : null);
-      if (event.isTyping) peerTimer = setTimeout(clearPeer, PEER_EXPIRY_MS);
+    const clearPeers = () => {
+      peerTimers.forEach((timer) => clearTimeout(timer));
+      peerTimers.clear();
     };
-    const onMessage = (event?: { conversationId?: unknown }) => {
-      if (event?.conversationId === conversationId) clearPeer();
+    const onPeerTyping = (event?: { conversationId?: unknown; userId?: unknown; isTyping?: unknown }) => {
+      if (event?.conversationId !== conversationId || typeof event.userId !== 'string' || typeof event.isTyping !== 'boolean') return;
+      const { userId } = event;
+      if (!event.isTyping) {
+        clearPeer(userId);
+        return;
+      }
+      const timer = peerTimers.get(userId);
+      clearTimeout(timer);
+      peerTimers.set(userId, setTimeout(() => clearPeer(userId), PEER_EXPIRY_MS));
+      if (timer === undefined) updatePeers();
+    };
+    const onMessage = (event?: { conversationId?: unknown; senderId?: unknown }) => {
+      if (event?.conversationId === conversationId && typeof event.senderId === 'string') clearPeer(event.senderId);
     };
     const onDisconnect = () => {
       stop();
       lastPing = undefined;
-      clearPeer();
+      clearPeers();
+      setTyping(undefined);
     };
 
     session.current = { activity, stop };
     socket.on('conversation:typing', onPeerTyping);
     socket.on('message:received', onMessage);
+    socket.on('group-message:received', onMessage);
     socket.on('disconnect', onDisconnect);
     return () => {
       session.current = null;
       stop();
-      clearTimeout(peerTimer);
+      clearPeers();
       socket.off('conversation:typing', onPeerTyping);
       socket.off('message:received', onMessage);
+      socket.off('group-message:received', onMessage);
       socket.off('disconnect', onDisconnect);
     };
   }, [conversationId, socket, visible]);
 
   return {
-    isPeerTyping: Boolean(visible && socket && conversationId && typingConversation === conversationId),
+    typingUserIds: visible && socket && typing?.conversationId === conversationId ? typing.userIds : [],
     updateTyping: (hasText: boolean) => {
       if (hasText) session.current?.activity();
       else session.current?.stop();

@@ -22,3 +22,8 @@ export function groupChatName(group: ConversationSummary, viewerId?: string) {
   return group.title?.trim() || group.members?.filter(({ user }) => user?.id !== viewerId)
     .slice(0, 3).map(({ user }) => studentName(user)).join(', ') || 'Group chat';
 }
+
+export function groupTypingLabel(names: readonly string[]) {
+  if (names.length === 1) return `${names[0]} is typing…`;
+  if (names.length > 1) return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are typing…`;
+}

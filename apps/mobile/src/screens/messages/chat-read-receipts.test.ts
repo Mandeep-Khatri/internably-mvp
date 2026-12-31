@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import { newestVisibleIncoming, outgoingReceipt, readNoticeThread } from './chat-read-receipts';
+import { groupReadersByMessage, newestVisibleIncoming, outgoingReceipt, readNoticeThread } from './chat-read-receipts';
+import { groupTypingLabel } from './messaging-display';
 
 describe('chat read receipts', () => {
   const sent = '2026-12-07T12:00:00.000Z';
@@ -33,5 +34,33 @@ describe('chat read receipts', () => {
     expect(readNoticeThread({ conversationId: 'thread_1' })).toBe('thread_1');
     expect(readNoticeThread({ conversationId: '../thread' })).toBeUndefined();
     expect(readNoticeThread(null)).toBeUndefined();
+  });
+
+  it('places each group member on the newest incoming message their cursor reaches', () => {
+    const older = '2026-12-07T11:58:00Z';
+    const recent = '2026-12-07T11:59:00Z';
+    const joinedAt = '2026-12-07T11:00:00Z';
+    const first = { user: { id: 'first' }, joinedAt, lastReadAt: recent };
+    const second = { user: { id: 'second' }, joinedAt, lastReadAt: recent };
+    const viewer = { user: { id: 'viewer' }, joinedAt, lastReadAt: sent };
+    const justJoined = { user: { id: 'new' }, joinedAt: sent, lastReadAt: sent };
+    const unread = { user: { id: 'unread' }, joinedAt, lastReadAt: null };
+    const messages = [
+      { id: 'latest', senderId: 'viewer', createdAt: sent },
+      { id: 'recent', senderId: 'first', createdAt: recent },
+      { id: 'older', senderId: 'viewer', createdAt: older },
+    ];
+    expect(groupReadersByMessage(messages, [first, second, viewer, justJoined, unread], 'viewer')).toEqual(
+      new Map([['older', [first]], ['recent', [second]]]),
+    );
+    expect(groupReadersByMessage(messages, [{ ...first, lastReadAt: sent }], 'viewer')).toEqual(
+      new Map([['latest', [{ ...first, lastReadAt: sent }]]]),
+    );
+  });
+
+  it('names all active group typists with the correct verb', () => {
+    expect(groupTypingLabel([])).toBeUndefined();
+    expect(groupTypingLabel(['Bryson'])).toBe('Bryson is typing…');
+    expect(groupTypingLabel(['Bryson', 'Mandeep'])).toBe('Bryson and Mandeep are typing…');
   });
 });

@@ -22,7 +22,7 @@ export type ConversationSummary = {
   chatActionsEnabled?: boolean;
   messageActionsEnabled?: boolean;
   peerLastReadAt?: string | null;
-  members?: Array<{ user?: ConversationUser }>;
+  members?: Array<{ user?: ConversationUser; joinedAt?: string; lastReadAt?: string | null }>;
   messages?: Array<{
     content?: string | null;
     createdAt?: string;

@@ -22,8 +22,8 @@ import { ChatGifBubble } from './ChatGifMedia';
 import MessageActionsModal from './MessageActionsModal';
 import MessageReadStatus from './MessageReadStatus';
 import { clearChatCaches } from './chat-history';
-import { newestVisibleIncoming, outgoingReceipt, senderId } from './chat-read-receipts';
-import { discardGroup, groupChatName } from './messaging-display';
+import { groupReadersByMessage, newestVisibleIncoming, outgoingReceipt, senderId } from './chat-read-receipts';
+import { discardGroup, groupChatName, groupTypingLabel } from './messaging-display';
 
 type ChatUser = {
   id?: string;
@@ -53,6 +53,7 @@ type ChatMessage = Partial<ReactionSummary> & {
 };
 
 const AVATAR_SIZE = 30;
+const READ_AVATAR_SIZE = 17;
 const ANCHOR = { minIndexForVisible: 0, autoscrollToTopThreshold: 64 };
 const DESTRUCTIVE = '#B42318';
 
@@ -109,7 +110,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const focused = useIsFocused();
   const { foreground } = useLiveMessages();
   const visible = focused && foreground;
-  const { isPeerTyping, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
+  const { typingUserIds, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
   const list = useRef<FlatList<ChatMessage>>(null);
   const messageBubbles = useRef(new Map<string, View>());
   const qc = useQueryClient();
@@ -232,6 +233,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   }, [canMarkRead, conversationId, markRead, viewedAt, viewedId]);
   const summary = conversation.data ?? conversations.data?.find((item) => item.id === conversationId);
   const isGroup = summary?.kind === 'GROUP';
+  const groupMembers = isGroup ? summary.members : undefined;
+  const groupReaders = useMemo(() => groupReadersByMessage(newestFirst, groupMembers, meId), [newestFirst, groupMembers, meId]);
   const lostGroupAccess = isGroup && isAxiosError(conversation.error) && conversation.error.response?.status === 404;
   useEffect(() => {
     if (!focused || !lostGroupAccess) return;
@@ -247,6 +250,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     : undefined;
   const peerId = peer?.id;
   const peerName = displayName(peer);
+  const groupTypists = typingUserIds.map((id) => id === meId ? undefined : displayName(
+    groupMembers?.find(({ user }) => user?.id === id)?.user,
+  )).filter((name): name is string => Boolean(name));
+  const typingLabel = isGroup
+    ? groupTypingLabel(groupTypists)
+    : typingUserIds.length ? (peerName ? `${peerName} is typing…` : 'Typing…') : undefined;
   const title = isGroup ? groupChatName(summary, meId) : peerName || 'Conversation';
   const loading = !!conversationId && (me.isPending || query.isPending);
   const unavailable = !conversationId || me.isError || query.isError;
@@ -406,7 +415,8 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             const firstInGroup = !older || showDay || authorId !== senderId(older);
             const name = displayName(item.sender) || peerName || 'Member';
             const sharedPost = item.sharedPost;
-            const receipt = mine ? outgoingReceipt(item.createdAt, conversation.data?.peerLastReadAt) : undefined;
+            const receipt = mine && !isGroup ? outgoingReceipt(item.createdAt, conversation.data?.peerLastReadAt) : undefined;
+            const readers = groupReaders.get(item.id);
             return (
               <View>
                 {!!showDay && (
@@ -490,6 +500,19 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         <Feather name="more-horizontal" size={16} color={colors.muted} />
                       </Pressable>
                     </View>
+                    {!!readers?.length && (
+                      <View style={[styles.seenAvatars, mine && styles.outgoingSeenAvatars]}>
+                        {readers.map(({ user }) => (
+                          <ProfileAvatarLink
+                            key={user?.id}
+                            userId={user?.id}
+                            name={displayName(user) || 'Member'}
+                            uri={user?.profile?.avatarUrl}
+                            size={READ_AVATAR_SIZE}
+                          />
+                        ))}
+                      </View>
+                    )}
                   </View>
                 </View>
               </View>
@@ -520,9 +543,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       )}
 
       <View style={styles.footer}>
-        {isPeerTyping && (
+        {!!typingLabel && (
           <Text accessibilityLiveRegion="polite" style={styles.typing} numberOfLines={1}>
-            {isGroup ? 'Someone is typing…' : peerName ? peerName + ' is typing…' : 'Typing…'}
+            {typingLabel}
           </Text>
         )}
         {!!(pickerError || sendError) && <Text accessibilityLiveRegion="polite" style={styles.sendError}>{pickerError || sendError}</Text>}
@@ -727,6 +750,8 @@ const styles = StyleSheet.create({
   photoCaption: { marginTop: spacing.xs },
   gifButtonText: { color: colors.primary, fontSize: 12, fontWeight: '800' },
   messageMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: 3 },
+  seenAvatars: { flexDirection: 'row', flexWrap: 'wrap', gap: 3, paddingHorizontal: 3, marginTop: 3 },
+  outgoingSeenAvatars: { justifyContent: 'flex-end' },
   time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginHorizontal: 3 },
   sharedPost: { padding: spacing.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
   sharedPostImage: { width: '100%', height: 106, borderRadius: 6, marginBottom: spacing.xs, backgroundColor: colors.background },

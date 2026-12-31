@@ -89,6 +89,7 @@ export default function LiveMessages({ children }: PropsWithChildren) {
       refresh();
       void qc.invalidateQueries({ queryKey: ['conversation'] });
       void qc.invalidateQueries({ queryKey: ['group-info'] });
+      void qc.invalidateQueries({ queryKey: ['message-reactions'] });
       void qc.invalidateQueries({ queryKey: messageRequestsKey });
     };
 
@@ -123,7 +124,10 @@ export default function LiveMessages({ children }: PropsWithChildren) {
     socket.on('message:changed', (event: unknown) => {
       if (!active) return;
       const threadId = readNoticeThread(event);
-      if (threadId) refresh(threadId);
+      if (threadId) {
+        refresh(threadId);
+        void qc.invalidateQueries({ queryKey: ['message-reactions', threadId] });
+      }
     });
     const receiveMessage = (event: unknown) => {
       if (!active || !isMessageNotice(event) || received.has(event.messageId)) return;

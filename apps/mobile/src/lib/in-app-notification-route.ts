@@ -24,6 +24,7 @@ export function inAppNotificationDestination({ type, entityId, actorId }: Notifi
       return;
     case 'POST_LIKE':
     case 'POST_COMMENT':
+    case 'POST_MENTION':
       if (!isId(entityId)) return;
       return {
         href: {
@@ -33,6 +34,7 @@ export function inAppNotificationDestination({ type, entityId, actorId }: Notifi
         postId: entityId,
       };
     case 'CONNECTION_REQUEST':
+    case 'CONNECTION_REQUEST_REMINDER':
       return { href: { pathname: '/(tabs)/grow', params: { section: 'requests' } } };
     case 'CONNECTION_ACCEPTED':
       return { href: notificationActorProfile(actorId) ?? '/(tabs)/grow' };

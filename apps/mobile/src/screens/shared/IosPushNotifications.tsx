@@ -67,6 +67,7 @@ export default function IosPushNotifications() {
 
     const destination = notificationDestination(response.notification.request.content.data, viewer.id);
     if (destination && destination.path !== pathname) router.push(destination.href);
+    else if (destination?.path === '/grow') router.setParams({ section: 'requests' });
   }, [navigationReady, response, accessToken, viewer, pathname]);
 
   return null;

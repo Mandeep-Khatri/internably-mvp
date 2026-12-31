@@ -18,6 +18,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing, typography } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { ReactionPeopleOverlay } from '../shared/ReactionPeople';
 import {
   previewReaction, ReactionButton, ReactionOverlay, useSetReaction,
   type ReactionKind, type ReactionPickerAnchor, type ReactionSummary,
@@ -76,17 +77,19 @@ function commentDate(timestamp?: string) {
 }
 
 function CommentReaction({
-  postId, comment, expanded, onOpenPicker,
+  postId, comment, expanded, onOpenPicker, onOpenReactions,
 }: {
   postId: string;
   comment: PostComment;
   expanded: boolean;
   onOpenPicker: (trigger: View, onSelect: SelectReaction) => void;
+  onOpenReactions: () => void;
 }) {
   const client = useQueryClient();
   const mutation = useSetReaction(`/posts/${postId}/comments/${comment.id}/reaction`, (summary) => {
     client.setQueryData<PostComment[]>(['post-comments', postId], (comments) =>
       comments?.map((item) => item.id === comment.id ? { ...item, ...summary } : item));
+    void client.invalidateQueries({ queryKey: ['comment-reactions', postId, comment.id] });
   });
   const summary = { myReaction: comment.myReaction ?? null, reactionCounts: comment.reactionCounts ?? {} };
   return (
@@ -96,6 +99,7 @@ function CommentReaction({
       expanded={expanded}
       onSelect={mutation.mutate}
       onOpenPicker={(trigger) => onOpenPicker(trigger, mutation.mutate)}
+      onOpenReactions={onOpenReactions}
     />
   );
 }
@@ -105,6 +109,7 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
   const [visible, setVisible] = useState(true);
   const pendingProfile = useRef<string | null>(null);
   const [reactionPicker, setReactionPicker] = useState<CommentReactionPicker>();
+  const [reactionPeopleCommentId, setReactionPeopleCommentId] = useState<string>();
   const reactionRoot = useRef<View>(null);
   const listRef = useRef<FlatList<PostComment>>(null);
   const shouldScrollToComment = useRef(false);
@@ -135,6 +140,7 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
   const content = draft.trim();
   const canPost = Boolean(content) && !publish.isPending;
   const reactionComment = reactionPicker && comments.data?.find((item) => item.id === reactionPicker.commentId);
+  const reactionOverlayOpen = Boolean(reactionComment || reactionPeopleCommentId);
 
   function openReactionPicker(commentId: string, trigger: View, onSelect: SelectReaction) {
     const root = reactionRoot.current;
@@ -157,6 +163,16 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
 
   function closeReactionPicker() {
     setReactionPicker(undefined);
+  }
+
+  function closeReactionPeople() {
+    setReactionPeopleCommentId(undefined);
+  }
+
+  function openReactionPeople(commentId: string) {
+    Keyboard.dismiss();
+    closeReactionPicker();
+    setReactionPeopleCommentId(commentId);
   }
 
   function closeSheet() {
@@ -187,15 +203,15 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
       transparent
       visible={visible}
       onDismiss={finishOpeningProfile}
-      onRequestClose={reactionComment ? closeReactionPicker : closeSheet}
+      onRequestClose={reactionPeopleCommentId ? closeReactionPeople : reactionComment ? closeReactionPicker : closeSheet}
     >
       <SafeAreaProvider>
         <View ref={reactionRoot} collapsable={false} style={styles.reactionRoot} onLayout={closeReactionPicker}>
           <KeyboardAvoidingView
             style={styles.overlay}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            accessibilityElementsHidden={!!reactionComment}
-            importantForAccessibility={reactionComment ? 'no-hide-descendants' : 'auto'}
+            accessibilityElementsHidden={reactionOverlayOpen}
+            importantForAccessibility={reactionOverlayOpen ? 'no-hide-descendants' : 'auto'}
           >
             <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
               <Pressable style={StyleSheet.absoluteFill} onPress={closeSheet} accessible={false} />
@@ -253,6 +269,7 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
                             comment={item}
                             expanded={reactionComment?.id === item.id}
                             onOpenPicker={(trigger, onSelect) => openReactionPicker(item.id, trigger, onSelect)}
+                            onOpenReactions={() => openReactionPeople(item.id)}
                           />
                         </View>
                       </View>
@@ -324,6 +341,14 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
                 closeReactionPicker();
                 reactionPicker.onSelect(kind);
               }}
+            />
+          )}
+          {!!reactionPeopleCommentId && (
+            <ReactionPeopleOverlay
+              target={{ type: 'comment', postId, commentId: reactionPeopleCommentId }}
+              viewerId={author?.id}
+              onClose={closeReactionPeople}
+              onOpenProfile={openCommenterProfile}
             />
           )}
         </View>

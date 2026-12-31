@@ -5,7 +5,7 @@ import { Avatar } from './Avatar';
 import { LinkedText } from './LinkedText';
 import { PostPhotoViewer } from './PostPhotoViewer';
 import { FEED_PHOTO_MAX_HEIGHT, fitPostPhoto, type PhotoSize } from './post-photo-layout';
-import { splitLinkedText } from './linked-text';
+import { splitMentionText, type MentionTag } from './linked-text';
 import { colors, radius, shadows, spacing, typography } from './theme';
 
 export type PostCardProps = {
@@ -15,6 +15,7 @@ export type PostCardProps = {
   timestamp?: string;
   avatarUrl?: string | null;
   content: string;
+  mentions?: MentionTag[];
   imageUrl?: string | null;
   photoDisplay?: 'preview' | 'full';
   likes?: number;
@@ -30,6 +31,7 @@ export type PostCardProps = {
   onDelete?: () => void;
   onPressAuthor?: () => void;
   onPressPost?: () => void;
+  onPressMention?: (userId: string) => void;
 };
 
 const OPTION_ROW_HEIGHT = 44;
@@ -37,20 +39,42 @@ const OPTIONS_MENU_WIDTH = 160;
 const ACTION_ICON_SIZE = 22;
 
 export function PostLikeButton({
-  likes = 0, liked = false, likeDisabled = false, onLike,
-}: Pick<PostCardProps, 'likes' | 'liked' | 'likeDisabled' | 'onLike'>) {
+  likes = 0, liked = false, likeDisabled = false, onLike, onPressCount,
+}: Pick<PostCardProps, 'likes' | 'liked' | 'likeDisabled' | 'onLike'> & { onPressCount?: () => void }) {
   const likeCount = likes.toLocaleString();
   const disabled = !onLike || likeDisabled;
+  const action = liked ? 'Unlike' : 'Like';
+  const heart = <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />;
+  if (onPressCount) {
+    return (
+      <View style={styles.actionBtn}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${action} post`}
+          accessibilityState={{ selected: liked, disabled }}
+          disabled={disabled}
+          onPress={onLike}
+          style={[styles.likeTarget, disabled && styles.disabledAction]}
+        >
+          {heart}
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={`View ${likeCount} ${likes === 1 ? 'reaction' : 'reactions'}`}
+          onPress={onPressCount} style={styles.likeTarget}>
+          <Text style={styles.actionCount}>{likeCount}</Text>
+        </Pressable>
+      </View>
+    );
+  }
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${liked ? 'Unlike' : 'Like'} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
+      accessibilityLabel={`${action} post, ${likeCount} ${likes === 1 ? 'like' : 'likes'}`}
       accessibilityState={{ selected: liked, disabled }}
       disabled={disabled}
       onPress={onLike}
       style={[styles.actionBtn, disabled && styles.disabledAction]}
     >
-      <Ionicons name={liked ? 'heart' : 'heart-outline'} size={ACTION_ICON_SIZE} color={liked ? colors.primary : colors.muted} />
+      {heart}
       <Text style={styles.actionCount}>{likeCount}</Text>
     </Pressable>
   );
@@ -102,6 +126,7 @@ export const PostCard = React.memo(function PostCard({
   timestamp,
   avatarUrl,
   content,
+  mentions,
   imageUrl,
   photoDisplay = 'preview',
   likes = 0,
@@ -117,6 +142,7 @@ export const PostCard = React.memo(function PostCard({
   onDelete,
   onPressAuthor,
   onPressPost,
+  onPressMention,
 }: PostCardProps) {
   const optionsButton = React.useRef<View>(null);
   const actionAfterDismiss = React.useRef<(() => void) | null>(null);
@@ -130,9 +156,9 @@ export const PostCard = React.memo(function PostCard({
   const optionsOpen = menuAnchor !== null && options.length > 0;
   const photoUri = isLikelyImageUrl(imageUrl) ? imageUrl : undefined;
   const hasCaption = Boolean(content.trim());
-  const captionParts = React.useMemo(() => splitLinkedText(content), [content]);
-  const hasLinks = captionParts.some(({ url }) => Boolean(url));
-  const hasPlainText = captionParts.some(({ text, url }) => !url && Boolean(text.trim()));
+  const captionParts = React.useMemo(() => splitMentionText(content, mentions), [content, mentions]);
+  const hasLinks = captionParts.some(({ url, userId }) => Boolean(url || userId));
+  const hasPlainText = captionParts.some(({ text, url, userId }) => !url && !userId && Boolean(text.trim()));
   const HeaderWrapper = onPressAuthor ? Pressable : View;
   const commentCount = comments.toLocaleString();
 
@@ -218,7 +244,7 @@ export const PostCard = React.memo(function PostCard({
       )}
 
       {hasLinks ? (
-        <LinkedText parts={captionParts} style={styles.contentText} onPressText={onPressPost} />
+        <LinkedText parts={captionParts} style={styles.contentText} onPressText={onPressPost} onPressMention={onPressMention} />
       ) : hasCaption && (onPressPost ? (
         <Pressable onPress={onPressPost} accessibilityRole="button" accessibilityHint="Opens the post">
           <Text style={styles.contentText}>{content}</Text>
@@ -370,6 +396,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.xs,
   },
+  likeTarget: { minHeight: 44, minWidth: 34, alignItems: 'center', justifyContent: 'center' },
   actionText: {
     color: colors.text,
     ...typography.secondary,

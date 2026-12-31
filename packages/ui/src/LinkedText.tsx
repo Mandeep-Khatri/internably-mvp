@@ -8,6 +8,7 @@ type Props = {
   style?: StyleProp<TextStyle>;
   linkStyle?: StyleProp<TextStyle>;
   onPressText?: () => void;
+  onPressMention?: (userId: string) => void;
   onLongPress?: () => void;
 };
 
@@ -32,10 +33,10 @@ async function copyLink(url: string) {
   Alert.alert('Couldn’t copy link');
 }
 
-export function LinkedText({ parts, style, linkStyle, onPressText, onLongPress }: Props) {
+export function LinkedText({ parts, style, linkStyle, onPressText, onPressMention, onLongPress }: Props) {
   return (
     <Text style={style}>
-      {parts.map(({ start, text, url }) => url ? (
+      {parts.map(({ start, text, url, userId }) => url ? (
         <Text
           key={start}
           accessibilityRole="link"
@@ -53,6 +54,23 @@ export function LinkedText({ parts, style, linkStyle, onPressText, onLongPress }
         >
           {text}
         </Text>
+      ) : userId && onPressMention ? (
+        <Text
+          key={start}
+          accessibilityRole="link"
+          accessibilityHint="Opens the mentioned profile"
+          onPress={(event) => {
+            event.stopPropagation();
+            onPressMention(userId);
+          }}
+          onLongPress={onLongPress && ((event) => {
+            event.stopPropagation();
+            onLongPress();
+          })}
+          style={styles.mention}
+        >
+          {text}
+        </Text>
       ) : (
         <Text key={start} onPress={onPressText} onLongPress={onLongPress}>{text}</Text>
       ))}
@@ -62,4 +80,5 @@ export function LinkedText({ parts, style, linkStyle, onPressText, onLongPress }
 
 const styles = StyleSheet.create({
   link: { color: '#1E6BD6', textDecorationLine: 'underline' },
+  mention: { color: '#12672B', fontWeight: '600' },
 });

@@ -4,10 +4,9 @@ import React from 'react';
 import { FlatList, Share, StyleSheet, Text, View } from 'react-native';
 import { colors, PostCard, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, type PostSummary } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import PostReactionControl from '../feed/PostReactionControl';
-import type { ReactionSummary } from '../shared/Reactions';
 import ReportModal, { ReportTarget } from '../shared/ReportModal';
 import CreatePostModal, { type PostComposerAuthor } from '../feed/CreatePostModal';
 import { usePostActions } from '../feed/usePostActions';
@@ -18,27 +17,7 @@ type Group = {
   type?: string;
 };
 
-type GroupPost = {
-  id: string;
-  content: string;
-  imageUrl?: string | null;
-  createdAt?: string;
-  likedByMe?: boolean;
-  myReaction?: ReactionSummary['myReaction'];
-  reactionCounts?: ReactionSummary['reactionCounts'];
-  author?: {
-    id?: string;
-    profile?: {
-      firstName?: string | null;
-      lastName?: string | null;
-      headline?: string | null;
-      avatarUrl?: string | null;
-    };
-  };
-  _count?: { likes?: number; comments?: number };
-};
-
-function postName(post: GroupPost) {
+function postName(post: PostSummary) {
   const first = post.author?.profile?.firstName ?? '';
   const last = post.author?.profile?.lastName ?? '';
   return `${first} ${last}`.trim() || 'Internably Member';
@@ -60,7 +39,7 @@ export default function GroupDetailScreen() {
     queryFn: async () => (await api.get(`/groups/${groupId}`)).data,
   });
 
-  const postsQuery = useQuery<GroupPost[]>({
+  const postsQuery = useQuery<PostSummary[]>({
     queryKey: ['group-posts', groupId],
     queryFn: async () => (await api.get(`/groups/${groupId}/posts`)).data,
   });
@@ -84,6 +63,11 @@ export default function GroupDetailScreen() {
             timestamp={item.createdAt ? new Date(item.createdAt).toLocaleDateString() : undefined}
             avatarUrl={item.author?.profile?.avatarUrl ?? null}
             content={item.content}
+            mentions={item.mentions}
+            onPressMention={(id) => {
+              if (id === meQuery.data?.id) router.navigate('/(tabs)/profile');
+              else router.push({ pathname: '/profile/[id]', params: { id } });
+            }}
             imageUrl={item.imageUrl}
             reactionControl={<PostReactionControl post={item} />}
             comments={item._count?.comments ?? 0}

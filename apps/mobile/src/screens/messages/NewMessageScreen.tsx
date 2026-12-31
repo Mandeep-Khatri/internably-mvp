@@ -1,10 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import { colors, radius, spacing } from '@internably/ui/src';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { isAxiosError } from 'axios';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ResourcesApi, type DirectComposeResult, type MessageRecipient } from '@/api/resources';
+import { ResourcesApi, type DirectComposeResult, type MessageRecipient, type ProfilePeer } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import ProfileAvatarLink from '../shared/ProfileAvatarLink';
 import { useLiveMessages } from './LiveMessages';
@@ -13,10 +14,19 @@ import { groupInfoKey, messageRequestsKey, studentName } from './messaging-displ
 
 const MAX_RECIPIENTS = 12;
 
+function messagingUnavailable(error: unknown) {
+  return isAxiosError(error) && (error.response?.status === 403 || error.response?.status === 404);
+}
+
 export default function NewMessageScreen() {
+  const { groupId, recipientId } = useLocalSearchParams<{ groupId?: string; recipientId?: string }>();
+  const targetId = !groupId && typeof recipientId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(recipientId) ? recipientId : undefined;
+  return <NewMessageFlow key={groupId ?? targetId ?? 'picker'} groupId={groupId} recipientId={targetId} />;
+}
+
+function NewMessageFlow({ groupId, recipientId }: { groupId?: string; recipientId?: string }) {
   const qc = useQueryClient();
   const focused = useIsFocused();
-  const { groupId } = useLocalSearchParams<{ groupId?: string }>();
   const { socket } = useLiveMessages();
   const [stage, setStage] = useState<'picker' | 'request' | 'group'>('picker');
   const [query, setQuery] = useState('');
@@ -24,10 +34,11 @@ export default function NewMessageScreen() {
   const [selected, setSelected] = useState<MessageRecipient[]>([]);
   const [excludedInvites, setExcludedInvites] = useState<string[]>([]);
   const [groupName, setGroupName] = useState('');
-  const [recipient, setRecipient] = useState<MessageRecipient>();
+  const [recipient, setRecipient] = useState<ProfilePeer>();
   const [requestStatus, setRequestStatus] = useState<DirectComposeResult['status']>('REQUEST_REQUIRED');
   const [draft, setDraft] = useState('');
   const [readyChat, setReadyChat] = useState<string>();
+  const startedProfileMessage = useRef(false);
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 220);
@@ -40,12 +51,19 @@ export default function NewMessageScreen() {
     enabled: !!groupId,
     retry: false,
   });
-  const canPick = !groupId || (groupInfo.isSuccess && groupInfo.data.canManage);
+  const canPick = !recipientId && (!groupId || (groupInfo.isSuccess && groupInfo.data.canManage));
   const limit = groupId ? groupInfo.data?.availableSlots ?? 0 : MAX_RECIPIENTS;
   const recipients = useQuery({
     queryKey: ['messaging-recipients', groupId ?? null, search],
     queryFn: ({ signal }) => ResourcesApi.messageRecipients(search, signal, groupId),
     enabled: canPick && !!search && stage === 'picker',
+  });
+  const profileRecipient = useQuery<ProfilePeer>({
+    queryKey: ['user', recipientId],
+    queryFn: () => ResourcesApi.userById(recipientId!),
+    enabled: Boolean(recipientId),
+    staleTime: 30_000,
+    retry: false,
   });
 
   function openChat(conversationId: string) {
@@ -55,7 +73,7 @@ export default function NewMessageScreen() {
   }
 
   const direct = useMutation({
-    mutationFn: ({ student, content }: { student: MessageRecipient; content?: string }) => ResourcesApi.composeDirect(student.id, content),
+    mutationFn: ({ student, content }: { student: ProfilePeer; content?: string }) => ResourcesApi.composeDirect(student.id, content),
     onSuccess: (result, { student, content }) => {
       if (result.status === 'CHAT') {
         if (content?.trim()) {
@@ -69,6 +87,13 @@ export default function NewMessageScreen() {
       Keyboard.dismiss();
       setRecipient(student);
       setRequestStatus(result.status);
+      setStage('request');
+    },
+    onError: (error, { student }) => {
+      if (!messagingUnavailable(error)) return;
+      Keyboard.dismiss();
+      setRecipient(student);
+      setRequestStatus('UNAVAILABLE');
       setStage('request');
     },
   });
@@ -96,6 +121,13 @@ export default function NewMessageScreen() {
   });
 
   const resolveDirect = direct.mutate;
+  const preselected = profileRecipient.data;
+  useEffect(() => {
+    if (!recipientId || !preselected || !focused || startedProfileMessage.current) return;
+    startedProfileMessage.current = true;
+    resolveDirect({ student: preselected });
+  }, [focused, preselected, recipientId, resolveDirect]);
+
   useEffect(() => {
     if (!socket || !focused || stage !== 'request' || requestStatus !== 'REQUEST_SENT' || !recipient) return;
     const refresh = () => resolveDirect({ student: recipient });
@@ -111,7 +143,7 @@ export default function NewMessageScreen() {
   const nextDisabled = pending || !canPick || !selected.length || selected.length > limit;
   const toInvite = selected.filter(({ id }) => !excludedInvites.includes(id));
   const searchReady = !!search && search === query.trim();
-  const requestName = studentName(recipient);
+  const requestName = studentName(recipient ?? preselected);
 
   function toggleStudent(student: MessageRecipient) {
     setSelected((current) => current.some(({ id }) => id === student.id)
@@ -122,7 +154,7 @@ export default function NewMessageScreen() {
   function back() {
     if (pending) return;
     Keyboard.dismiss();
-    if (stage === 'picker') { router.back(); return; }
+    if (stage === 'picker' || recipientId) { router.back(); return; }
     setStage('picker');
     setDraft('');
     setReadyChat(undefined);
@@ -149,12 +181,13 @@ export default function NewMessageScreen() {
   return (
     <ScreenContainer noPadding scroll={false}>
       <MessagingHeader
-        title={groupId ? 'Add members' : stage === 'group' ? 'New group' : stage === 'request' ? requestName : 'New message'}
+        title={groupId ? 'Add members' : stage === 'group' ? 'New group'
+          : stage === 'request' || (recipientId && preselected) ? requestName : 'New message'}
         onBack={back}
         avatar={stage === 'request' && (
           <ProfileAvatarLink userId={recipient?.id} name={requestName} uri={recipient?.profile?.avatarUrl} size={34} disabled={pending} />
         )}
-        action={stage === 'picker' && (
+        action={stage === 'picker' && !recipientId && (
           <Pressable accessibilityRole="button" onPress={next} disabled={nextDisabled} style={styles.headerAction}>
             {pending ? <ActivityIndicator color={colors.primary} /> : (
               <Text style={[styles.link, nextDisabled && styles.disabled]}>{groupId ? 'Add' : 'Next'}</Text>
@@ -163,6 +196,19 @@ export default function NewMessageScreen() {
         )}
       />
 
+      {!!recipientId && stage === 'picker' && (
+        <View style={styles.empty}>
+          {messagingUnavailable(profileRecipient.error) ? <Text style={styles.centerMuted}>Messaging is unavailable.</Text>
+            : profileRecipient.isError || direct.isError ? (
+              <Pressable accessibilityRole="button" style={styles.headerAction} onPress={() => {
+                if (preselected) resolveDirect({ student: preselected });
+                else void profileRecipient.refetch();
+              }}>
+                <Text style={styles.link}>Couldn’t open this conversation. Try again.</Text>
+              </Pressable>
+            ) : <ActivityIndicator accessibilityLabel="Opening conversation" color={colors.primary} />}
+        </View>
+      )}
       {groupId && !canPick && (
         <View style={styles.empty}>
           {groupInfo.isPending ? <ActivityIndicator color={colors.primary} /> : (

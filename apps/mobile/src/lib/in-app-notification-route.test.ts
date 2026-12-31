@@ -7,6 +7,8 @@ describe('in-app notification destinations', () => {
       .toEqual({ href: { pathname: '/posts/[id]', params: { id: 'post-1', comments: '1' } }, postId: 'post-1' });
     expect(inAppNotificationDestination({ type: 'POST_LIKE', entityId: 'post-1' }))
       .toEqual({ href: { pathname: '/posts/[id]', params: { id: 'post-1' } }, postId: 'post-1' });
+    expect(inAppNotificationDestination({ type: 'POST_MENTION', entityId: 'post-1' }))
+      .toEqual({ href: { pathname: '/posts/[id]', params: { id: 'post-1' } }, postId: 'post-1' });
   });
 
   it('opens a message thread and rejects missing or malformed IDs', () => {
@@ -19,6 +21,8 @@ describe('in-app notification destinations', () => {
 
   it('opens incoming requests or the accepting member’s profile', () => {
     expect(inAppNotificationDestination({ type: 'CONNECTION_REQUEST', entityId: 'request-1' }))
+      .toEqual({ href: { pathname: '/(tabs)/grow', params: { section: 'requests' } } });
+    expect(inAppNotificationDestination({ type: 'CONNECTION_REQUEST_REMINDER', entityId: 'request-1' }))
       .toEqual({ href: { pathname: '/(tabs)/grow', params: { section: 'requests' } } });
     expect(inAppNotificationDestination({ type: 'CONNECTION_ACCEPTED', entityId: 'request-1', actorId: 'peer-1' }))
       .toEqual({ href: { pathname: '/profile/[id]', params: { id: 'peer-1' } } });

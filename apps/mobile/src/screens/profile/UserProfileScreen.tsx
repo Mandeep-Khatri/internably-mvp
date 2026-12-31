@@ -2,12 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import React from 'react';
-import { ActivityIndicator, Alert, FlatList, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi } from '@/api/resources';
 import { profileDisplayName } from '@/lib/profile-fields';
 import ProfileContent, { profileColors, type DisplayProfile } from './ProfileContent';
 import ScreenContainer from '../shared/ScreenContainer';
+import { InternablyHeaderWordmark } from '../shared/InternablyLogo';
 import PeerSearchField from '../shared/PeerSearchField';
 import PeerSearchResults from '../shared/PeerSearchResults';
 import ReportModal from '../shared/ReportModal';
@@ -29,18 +30,15 @@ type OutgoingConnectionRequest = {
   toUser?: UserProfileResponse;
 };
 
-function ProfileMessageButton({ opening, onPress }: { opening: boolean; onPress: () => void }) {
+function ProfileMessageButton({ onPress }: { onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Open private chat"
-      accessibilityState={{ disabled: opening, busy: opening }}
-      disabled={opening}
+      accessibilityLabel="Message this member"
       onPress={onPress}
       style={styles.iconButton}
     >
-      {opening ? <ActivityIndicator size="small" color={colors.primary} />
-        : <Feather name="message-circle" size={22} color="#111111" />}
+      <Feather name="message-circle" size={22} color="#111111" />
     </Pressable>
   );
 }
@@ -54,7 +52,6 @@ export default function UserProfileScreen() {
   const [blockVisible, setBlockVisible] = React.useState(false);
   const [reportVisible, setReportVisible] = React.useState(false);
   const [blockReason, setBlockReason] = React.useState('');
-  const openingChat = React.useRef(false);
   const qc = useQueryClient();
 
   const userQuery = useQuery<UserProfileResponse>({
@@ -142,20 +139,6 @@ export default function UserProfileScreen() {
       Alert.alert('Unable to block', text);
     },
   });
-  const messageMutation = useMutation({
-    mutationFn: async () => ResourcesApi.createConversation(userId),
-    onSuccess: (conversation: { id: string }) => {
-      router.push(`/messages/${conversation.id}`);
-    },
-    onError: (error: unknown) => {
-      const maybeAxiosError = error as { response?: { data?: { message?: string | string[] } }; message?: string };
-      const message = maybeAxiosError.response?.data?.message ?? maybeAxiosError.message;
-      const text = Array.isArray(message) ? message.join(', ') : message ?? 'Please try again.';
-      Alert.alert('Unable to message', text);
-    },
-    onSettled: () => { openingChat.current = false; },
-  });
-
   const profile = userQuery.data?.profile;
   const name = profileDisplayName(profile, userQuery.data?.username);
   const connections = connectionsQuery.data ?? [];
@@ -168,15 +151,14 @@ export default function UserProfileScreen() {
   const mutualPeers = userQuery.data?.mutualConnectionsCount;
   const peerListsEnabled = !userQuery.isError && userQuery.data?.peerListsEnabled === true;
   const canOpenPeers = peerListsEnabled && (isConnected || meQuery.data?.id === userId);
+  const canMessage = Boolean(userQuery.isSuccess && meQuery.data?.id && meQuery.data.id !== userId);
 
   function openPeerList(mutual: boolean) {
     router.push({ pathname: '/profile/peers', params: { memberId: userId, mutual: String(mutual) } });
   }
 
   function openPrivateChat() {
-    if (openingChat.current) return;
-    openingChat.current = true;
-    messageMutation.mutate();
+    router.navigate({ pathname: '/messages/new', params: { recipientId: userId } });
   }
 
   return (
@@ -187,14 +169,11 @@ export default function UserProfileScreen() {
         </Pressable>
         <PeerSearchField value={search} onChangeText={setSearch} compact />
         <View style={styles.brandWrap}>
-          <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}>
-            <Text style={styles.brandIntern}>Intern</Text>
-            <Text style={styles.brandAbly}>ably</Text>
-          </Text>
+          <InternablyHeaderWordmark minimumFontScale={0.65} />
         </View>
 
         <View style={styles.actions}>
-          <ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />
+          {canMessage && <ProfileMessageButton onPress={openPrivateChat} />}
           <Pressable onPress={() => setMenuOpen((prev) => !prev)} style={styles.iconButton}>
             <Feather name="more-vertical" size={22} color="#111111" />
           </Pressable>
@@ -268,7 +247,7 @@ export default function UserProfileScreen() {
               profile={profile}
               username={userQuery.data?.username}
               joinedAt={userQuery.data?.createdAt ?? profile?.createdAt}
-              nameAction={<ProfileMessageButton opening={messageMutation.isPending} onPress={openPrivateChat} />}
+              nameAction={canMessage && <ProfileMessageButton onPress={openPrivateChat} />}
               peers={(peersCount != null || mutualPeers != null) && (
                 <View style={styles.statsRow}>
                   {peersCount != null && (
@@ -377,18 +356,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 1,
-  },
-  brandText: {
-    ...typography.screenTitle,
-    fontSize: 23,
-    lineHeight: 30,
-    includeFontPadding: false,
-  },
-  brandIntern: {
-    color: colors.primary,
-  },
-  brandAbly: {
-    color: '#111111',
   },
   actions: {
     flexDirection: 'row',

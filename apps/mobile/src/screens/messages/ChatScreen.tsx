@@ -4,7 +4,7 @@ import { isAxiosError } from 'axios';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
-import { colors, LinkedText, radius, spacing, splitLinkedText } from '@internably/ui/src';
+import { colors, LinkedText, radius, spacing, splitMentionText, type MentionTag } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { gifApiKey } from '@/api/chat-gifs';
 import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, takeChatPhoto, type ChatPhotoDraft } from '@/api/chat-photos';
@@ -21,9 +21,15 @@ import ChatGifPicker from './ChatGifPicker';
 import { ChatGifBubble } from './ChatGifMedia';
 import MessageActionsModal from './MessageActionsModal';
 import MessageReadStatus from './MessageReadStatus';
+import { ReactionPeopleModal } from '../shared/ReactionPeople';
+import MessageReplyQuote from './MessageReplyQuote';
+import SwipeToReply from './SwipeToReply';
 import { clearChatCaches } from './chat-history';
 import { groupReadersByMessage, newestVisibleIncoming, outgoingReceipt, senderId } from './chat-read-receipts';
 import { discardGroup, groupChatName, groupTypingLabel } from './messaging-display';
+import { useMentionInput } from '../shared/useMentionInput';
+import GroupMentionSuggestions from './GroupMentionSuggestions';
+import { groupMentionMembers } from './group-mention-members';
 
 type ChatUser = {
   id?: string;
@@ -39,7 +45,9 @@ type ChatMessage = Partial<ReactionSummary> & {
   id: string;
   type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF';
   gifId?: string | null;
+  replyToId?: string | null;
   content: string;
+  mentions?: MentionTag[];
   createdAt?: string;
   editedAt?: string | null;
   senderId?: string;
@@ -54,6 +62,7 @@ type ChatMessage = Partial<ReactionSummary> & {
 
 const AVATAR_SIZE = 30;
 const READ_AVATAR_SIZE = 17;
+const MESSAGE_MAX_LENGTH = 4000;
 const ANCHOR = { minIndexForVisible: 0, autoscrollToTopThreshold: 64 };
 const DESTRUCTIVE = '#B42318';
 
@@ -69,6 +78,10 @@ function readDate(value?: string) {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
+function unavailableReply(replyToId: string | undefined, error: unknown) {
+  return Boolean(replyToId && isAxiosError(error) && error.response?.status === 404);
+}
+
 export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const conversationId = typeof id === 'string' ? id : '';
@@ -77,14 +90,18 @@ export default function ChatScreen() {
 
 function ChatThread({ conversationId }: { conversationId: string }) {
   const [content, setContent] = useState('');
+  const [replyToId, setReplyToId] = useState<string>();
   const [photo, setPhoto] = useState<ChatPhotoDraft>();
   const [pickingPhoto, setPickingPhoto] = useState(false);
   const [photoOptionsOpen, setPhotoOptionsOpen] = useState(false);
   const [gifPickerOpen, setGifPickerOpen] = useState(false);
+  const [viewingGroupPhoto, setViewingGroupPhoto] = useState(false);
+  const gifSendInFlight = useRef(false);
   const [pickerError, setPickerError] = useState('');
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ChatMessage>();
   const [reactionPicker, setReactionPicker] = useState<{ messageId: string; anchor: ReactionPickerAnchor }>();
+  const [reactionDetailsId, setReactionDetailsId] = useState<string>();
   const [headerHeight, setHeaderHeight] = useState(56);
   const [reportTarget, setReportTarget] = useState<{ type: 'user'; id: string; label?: string } | null>(null);
   const [visiblePhotos, setVisiblePhotos] = useState<Set<string>>(() => new Set());
@@ -112,6 +129,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const visible = focused && foreground;
   const { typingUserIds, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
   const list = useRef<FlatList<ChatMessage>>(null);
+  const composerInput = useRef<TextInput>(null);
   const messageBubbles = useRef(new Map<string, View>());
   const qc = useQueryClient();
   const queryKey = ['messages', conversationId];
@@ -143,22 +161,26 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   });
 
   const sendMutation = useMutation({
-    mutationFn: async ({ text, attachment }: { text: string; attachment?: ChatPhotoDraft }) =>
-      attachment ? sendChatPhoto<ChatMessage>(conversationId, text, attachment)
-        : (await api.post<ChatMessage>('/conversations/' + conversationId + '/messages', { content: text })).data,
-    onSuccess: (message, { text, attachment }) => {
+    mutationFn: async ({ text, attachment, replyToId }: { text: string; attachment?: ChatPhotoDraft; replyToId?: string }) =>
+      attachment ? sendChatPhoto<ChatMessage>(conversationId, text, attachment, replyToId)
+        : (await api.post<ChatMessage>('/conversations/' + conversationId + '/messages', { content: text, replyToId })).data,
+    onSuccess: (message, { text, attachment, replyToId: sentReplyToId }) => {
       setContent((draft) => draft.trim() === text ? '' : draft);
       if (attachment) setPhoto((draft) => draft === attachment ? undefined : draft);
+      setReplyToId((draft) => draft === sentReplyToId ? undefined : draft);
       appendSentMessage(message);
     },
   });
 
   const sendGif = useMutation({
-    mutationFn: async (gifId: string) => (await api.post<ChatMessage>(`/conversations/${conversationId}/gif-messages`, { gifId })).data,
-    onSuccess: (message) => {
+    mutationFn: async ({ gifId, replyToId }: { gifId: string; replyToId?: string }) =>
+      (await api.post<ChatMessage>(`/conversations/${conversationId}/gif-messages`, { gifId, replyToId })).data,
+    onSuccess: (message, { replyToId: sentReplyToId }) => {
       setGifPickerOpen(false);
+      setReplyToId((draft) => draft === sentReplyToId ? undefined : draft);
       appendSentMessage(message);
     },
+    onSettled: () => { gifSendInFlight.current = false; },
   });
 
   function appendSentMessage(message: ChatMessage) {
@@ -220,11 +242,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
   // The API is oldest-first. Offset zero of the inverted list is the latest message at the bottom.
   const newestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
+  const messagesById = useMemo(() => new Map(newestFirst.map((message) => [message.id, message])), [newestFirst]);
+  const replyTarget = replyToId ? messagesById.get(replyToId) : undefined;
+  const missingReplyTarget = Boolean(replyToId && !replyTarget);
   const viewedIncoming = newestVisibleIncoming(newestFirst, meId, visibleMessageIds);
   const viewedId = viewedIncoming?.id;
   const viewedAt = viewedIncoming?.createdAt;
   const reactionMessage = reactionPicker && query.data?.find((message) => message.id === reactionPicker.messageId);
-  const canMarkRead = visible && !gifPickerOpen && !optionsOpen && !selectedMessage && !reactionMessage && !reportTarget && !pickingPhoto && !deleteMutation.isPending;
+  const reactionDetailsMessage = reactionDetailsId ? messagesById.get(reactionDetailsId) : undefined;
+  const canMarkRead = visible && !gifPickerOpen && !viewingGroupPhoto && !optionsOpen && !selectedMessage && !reactionMessage && !reactionDetailsMessage
+    && !reportTarget && !pickingPhoto && !deleteMutation.isPending;
   useEffect(() => {
     const sentAt = viewedAt ? Date.parse(viewedAt) : NaN;
     if (canMarkRead && conversationId && viewedId && sentAt > lastMarkedReadAt.current) {
@@ -233,6 +260,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   }, [canMarkRead, conversationId, markRead, viewedAt, viewedId]);
   const summary = conversation.data ?? conversations.data?.find((item) => item.id === conversationId);
   const isGroup = summary?.kind === 'GROUP';
+  const canViewReactionDetails = isGroup && summary.reactionDetailsEnabled === true;
   const groupMembers = isGroup ? summary.members : undefined;
   const groupReaders = useMemo(() => groupReadersByMessage(newestFirst, groupMembers, meId), [newestFirst, groupMembers, meId]);
   const lostGroupAccess = isGroup && isAxiosError(conversation.error) && conversation.error.response?.status === 404;
@@ -264,19 +292,34 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const supportsPhotos = summary?.photoMessagesEnabled === true;
   const supportsGifs = Boolean(gifApiKey && summary?.gifMessagesEnabled);
   useEffect(() => {
-    if (!composerReady || !supportsGifs) setGifPickerOpen(false);
-  }, [composerReady, supportsGifs]);
+    if (!composerReady || !supportsGifs || missingReplyTarget) setGifPickerOpen(false);
+  }, [composerReady, missingReplyTarget, supportsGifs]);
   const supportsMessageActions = summary?.messageActionsEnabled === true;
   const sending = sendMutation.isPending || sendGif.isPending;
   const canDelete = summary?.chatActionsEnabled === true && !deleteMutation.isPending && !sending && !pickingPhoto;
   const showOptions = summary?.chatActionsEnabled === true || Boolean(peerId);
   const mediaReady = composerReady && !pickingPhoto && !sending;
-  const canSend = mediaReady && (photo ? supportsPhotos : !!trimmed);
+  const canReply = mediaReady && summary?.replyMessagesEnabled === true;
+  const canSend = mediaReady && !missingReplyTarget && (photo ? supportsPhotos : !!trimmed);
   const canPickPhoto = supportsPhotos && mediaReady;
-  const canPickGif = supportsGifs && mediaReady;
+  const canPickGif = supportsGifs && mediaReady && !missingReplyTarget;
+  const mentionMembers = useMemo(() => isGroup && conversation.data && meId
+    ? groupMentionMembers(conversation.data.members, meId) : undefined,
+  [isGroup, conversation.data, meId]);
+  const mention = useMentionInput(content, (text) => {
+    setContent(text);
+    updateTyping(Boolean(text.trim()));
+  }, Boolean(mentionMembers && composerReady && visible && !sending), MESSAGE_MAX_LENGTH);
   const sendError = sendMutation.isError
-    ? (sendMutation.variables?.attachment ? chatPhotoSendError(sendMutation.error) : 'Message wasn’t sent. Try again.')
+    ? unavailableReply(sendMutation.variables?.replyToId, sendMutation.error)
+      ? 'Original message unavailable. Cancel the reply to send your message.'
+      : sendMutation.variables?.attachment ? chatPhotoSendError(sendMutation.error) : 'Message wasn’t sent. Try again.'
     : '';
+  const gifSendError = sendGif.isError
+    ? unavailableReply(sendGif.variables?.replyToId, sendGif.error)
+      ? 'Original message unavailable. Close GIFs and cancel the reply to send a GIF.'
+      : 'Couldn’t send GIF. Tap a GIF to try again.'
+    : undefined;
 
   function refreshMessages() {
     void qc.invalidateQueries({ queryKey });
@@ -292,6 +335,20 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     setSelectedMessage(message);
   }
 
+  function startReply(messageId: string) {
+    if (!canReply) return;
+    setSelectedMessage(undefined);
+    setPhotoOptionsOpen(false);
+    setPickerError('');
+    sendMutation.reset();
+    setReplyToId(messageId);
+    requestAnimationFrame(() => composerInput.current?.focus());
+  }
+
+  function replyAuthor(message: ChatMessage) {
+    return senderId(message) === meId ? 'You' : displayName(message.sender) || 'Member';
+  }
+
   function openReactionPicker(messageId: string, mine: boolean) {
     messageBubbles.current.get(messageId)?.measureInWindow((left, top, width, height) => {
       if (width > 0 && height > 0) {
@@ -301,6 +358,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         });
       }
     });
+  }
+
+  function openReactionDetails(messageId: string) {
+    Keyboard.dismiss();
+    stopTyping();
+    setReactionPicker(undefined);
+    setReactionDetailsId(messageId);
   }
 
   async function pickPhoto(source: 'camera' | 'library') {
@@ -333,6 +397,11 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     );
   }
 
+  function openGroupInfo() {
+    Keyboard.dismiss();
+    router.push({ pathname: '/messages/group-info/[id]', params: { id: conversationId } });
+  }
+
   return (
     <ScreenContainer noPadding scroll={false}>
       <View style={[styles.header, optionsOpen && styles.headerAboveOptions]} onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}>
@@ -340,19 +409,15 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           <Feather name="arrow-left" color={colors.text} size={22} />
         </Pressable>
         {isGroup ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`${title}, group info`}
-            style={styles.groupHeader}
-            onPress={() => {
-              Keyboard.dismiss();
-              router.push({ pathname: '/messages/group-info/[id]', params: { id: conversationId } });
-            }}
-          >
-            <ChatGroupAvatar id={conversationId} viewerId={meId} photoId={summary.photoId} size={34} />
-            <Text numberOfLines={1} style={styles.headerTitle}>{title}</Text>
-            <Feather name="chevron-right" size={17} color={colors.muted} />
-          </Pressable>
+          <>
+            <ChatGroupAvatar id={conversationId} viewerId={meId} photoId={summary.photoId} size={34}
+              viewable={!lostGroupAccess} fallbackAction={{ label: `${title}, group info`, onPress: openGroupInfo }}
+              onViewingChange={setViewingGroupPhoto} />
+            <Pressable accessibilityRole="button" accessibilityLabel={`${title}, group info`} style={styles.groupHeader} onPress={openGroupInfo}>
+              <Text numberOfLines={1} style={styles.headerTitle}>{title}</Text>
+              <Feather name="chevron-right" size={17} color={colors.muted} />
+            </Pressable>
+          </>
         ) : (
           <>
             {!!(peerId || peerName) && (
@@ -393,10 +458,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             const authorId = senderId(item);
             const mine = Boolean(meId && authorId === meId);
             const showReactions = () => openReactionPicker(item.id, mine);
+            const showReactionDetails = canViewReactionDetails && mine && Object.values(item.reactionCounts ?? {}).some((count) => count > 0)
+              ? () => openReactionDetails(item.id) : undefined;
             const tapToReact = item.type !== 'PHOTO' && !(item.type === 'POST_SHARE' && item.sharedPost);
             const caption = item.type === 'POST_SHARE' || item.type === 'GIF' ? '' : item.content;
-            const parts = caption ? splitLinkedText(caption) : [];
-            const hasLinks = parts.some(({ url }) => Boolean(url));
+            const parts = caption ? splitMentionText(caption, isGroup ? item.mentions : undefined) : [];
+            const hasLinks = parts.some(({ url, userId }) => Boolean(url || userId));
             const tapBubbleToReact = tapToReact && !hasLinks;
             const captionStyle = item.type === 'PHOTO' ? [styles.body, styles.photoCaption] : styles.body;
             const messageText = hasLinks ? (
@@ -405,6 +472,10 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                 style={captionStyle}
                 linkStyle={styles.messageLink}
                 onPressText={tapToReact ? showReactions : undefined}
+                onPressMention={(id) => {
+                  if (id === meId) router.navigate('/(tabs)/profile');
+                  else router.push({ pathname: '/profile/[id]', params: { id } });
+                }}
                 onLongPress={showReactions}
               />
             ) : caption ? <Text style={captionStyle}>{caption}</Text> : null;
@@ -415,6 +486,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             const firstInGroup = !older || showDay || authorId !== senderId(older);
             const name = displayName(item.sender) || peerName || 'Member';
             const sharedPost = item.sharedPost;
+            const quoted = item.replyToId ? messagesById.get(item.replyToId) : undefined;
             const receipt = mine && !isGroup ? outgoingReceipt(item.createdAt, conversation.data?.peerLastReadAt) : undefined;
             const readers = groupReaders.get(item.id);
             return (
@@ -436,58 +508,65 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   )}
                   <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
                     {isGroup && !mine && firstInGroup && <Text style={styles.groupSender}>{name}</Text>}
-                    <Pressable
-                      ref={(bubble) => {
-                        if (bubble) messageBubbles.current.set(item.id, bubble);
-                        else messageBubbles.current.delete(item.id);
-                      }}
-                      collapsable={false}
-                      style={[styles.bubble, mine ? styles.outgoingBubble : styles.incomingBubble, item.type === 'POST_SHARE' && styles.shareBubble]}
-                      accessible={hasLinks ? false : undefined}
-                      accessibilityRole={tapBubbleToReact ? 'button' : undefined}
-                      accessibilityHint={tapBubbleToReact ? 'Choose a reaction' : undefined}
-                      onPress={tapBubbleToReact ? showReactions : undefined}
-                      onLongPress={showReactions}
-                    >
-                      {item.type === 'POST_SHARE' ? (
-                        sharedPost ? (
-                          <Pressable
-                            style={styles.sharedPost}
-                            onPress={() => router.push('/posts/' + sharedPost.id)}
-                            onLongPress={showReactions}
-                            accessibilityRole="button"
-                            accessibilityLabel="Open shared post"
-                            accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
-                            onAccessibilityAction={showReactions}
-                          >
-                            {!!sharedPost.imageUrl && (
-                              <Image source={{ uri: sharedPost.imageUrl }} style={styles.sharedPostImage} />
-                            )}
-                            <Text style={styles.sharedPostLabel}>Shared post</Text>
-                            <Text style={styles.sharedPostAuthor} numberOfLines={1}>{displayName(sharedPost.author) || 'Internably Member'}</Text>
-                            <Text style={styles.sharedPostContent} numberOfLines={3}>{sharedPost.content}</Text>
-                          </Pressable>
-                        ) : (
-                          <View style={styles.sharedPost}>
-                            <Text style={styles.sharedPostAuthor}>Post unavailable</Text>
-                            <Text style={styles.sharedPostContent}>This post may have been deleted.</Text>
+                    <SwipeToReply onReply={canReply ? () => startReply(item.id) : undefined}>
+                      <Pressable
+                        ref={(bubble) => {
+                          if (bubble) messageBubbles.current.set(item.id, bubble);
+                          else messageBubbles.current.delete(item.id);
+                        }}
+                        collapsable={false}
+                        style={[styles.bubble, mine ? styles.outgoingBubble : styles.incomingBubble, item.type === 'POST_SHARE' && styles.shareBubble]}
+                        accessible={hasLinks ? false : undefined}
+                        accessibilityRole={tapBubbleToReact ? 'button' : undefined}
+                        accessibilityHint={tapBubbleToReact ? 'Choose a reaction' : undefined}
+                        onPress={tapBubbleToReact ? showReactions : undefined}
+                        onLongPress={showReactions}
+                      >
+                        {!!item.replyToId && (
+                          <View style={styles.quotedMessage}>
+                            <MessageReplyQuote name={quoted && replyAuthor(quoted)} message={quoted} />
                           </View>
-                        )
-                      ) : item.type === 'PHOTO' ? (
-                        <>
-                          <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} onLongPress={showReactions} />
-                          {messageText}
-                        </>
-                      ) : item.type === 'GIF' ? (
-                        <ChatGifBubble
-                          key={item.gifId}
-                          gifId={item.gifId}
-                          visible={visible && visibleGifs.has(item.id)}
-                          onLongPress={showReactions}
-                        />
-                      ) : messageText}
-                      <ReactionCounts summary={item} inBubble />
-                    </Pressable>
+                        )}
+                        {item.type === 'POST_SHARE' ? (
+                          sharedPost ? (
+                            <Pressable
+                              style={styles.sharedPost}
+                              onPress={() => router.push('/posts/' + sharedPost.id)}
+                              onLongPress={showReactions}
+                              accessibilityRole="button"
+                              accessibilityLabel="Open shared post"
+                              accessibilityActions={[{ name: 'longpress', label: 'Choose a reaction' }]}
+                              onAccessibilityAction={showReactions}
+                            >
+                              {!!sharedPost.imageUrl && (
+                                <Image source={{ uri: sharedPost.imageUrl }} style={styles.sharedPostImage} />
+                              )}
+                              <Text style={styles.sharedPostLabel}>Shared post</Text>
+                              <Text style={styles.sharedPostAuthor} numberOfLines={1}>{displayName(sharedPost.author) || 'Internably Member'}</Text>
+                              <Text style={styles.sharedPostContent} numberOfLines={3}>{sharedPost.content}</Text>
+                            </Pressable>
+                          ) : (
+                            <View style={styles.sharedPost}>
+                              <Text style={styles.sharedPostAuthor}>Post unavailable</Text>
+                              <Text style={styles.sharedPostContent}>This post may have been deleted.</Text>
+                            </View>
+                          )
+                        ) : item.type === 'PHOTO' ? (
+                          <>
+                            <ChatPhotoBubble viewerId={meId} threadId={conversationId} messageId={item.id} visible={visible && visiblePhotos.has(item.id)} onLongPress={showReactions} />
+                            {messageText}
+                          </>
+                        ) : item.type === 'GIF' ? (
+                          <ChatGifBubble
+                            key={item.gifId}
+                            gifId={item.gifId}
+                            visible={visible && visibleGifs.has(item.id)}
+                            onLongPress={showReactions}
+                          />
+                        ) : messageText}
+                        <ReactionCounts summary={item} inBubble singleBadge={isGroup} onPress={showReactionDetails} />
+                      </Pressable>
+                    </SwipeToReply>
                     <View style={styles.messageMeta}>
                       {!!date && (
                         <Text style={styles.time}>
@@ -496,21 +575,23 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                         </Text>
                       )}
                       {receipt && <MessageReadStatus status={receipt} />}
-                      <Pressable accessibilityRole="button" accessibilityLabel="Message options" hitSlop={8} onPress={() => openMessageActions(item)}>
+                      <Pressable accessibilityRole="button" accessibilityLabel="Message options" hitSlop={8} onPress={() => openMessageActions(item)}
+                        accessibilityActions={showReactionDetails ? [{ name: 'viewReactions', label: 'View reactions' }] : undefined}
+                        onAccessibilityAction={showReactionDetails ? ({ nativeEvent }) => {
+                          if (nativeEvent.actionName === 'viewReactions') showReactionDetails();
+                        } : undefined}>
                         <Feather name="more-horizontal" size={16} color={colors.muted} />
                       </Pressable>
                     </View>
                     {!!readers?.length && (
                       <View style={[styles.seenAvatars, mine && styles.outgoingSeenAvatars]}>
-                        {readers.map(({ user }) => (
-                          <ProfileAvatarLink
-                            key={user?.id}
-                            userId={user?.id}
-                            name={displayName(user) || 'Member'}
-                            uri={user?.profile?.avatarUrl}
-                            size={READ_AVATAR_SIZE}
-                          />
-                        ))}
+                        {readers.map(({ user }) => {
+                          const name = displayName(user) || 'Member';
+                          return (
+                            <ProfileAvatarLink key={user?.id} userId={user?.id} name={name} uri={user?.profile?.avatarUrl}
+                              size={READ_AVATAR_SIZE} accessibilityLabel={`Seen by ${name}. Open profile.`} />
+                          );
+                        })}
                       </View>
                     )}
                   </View>
@@ -544,11 +625,30 @@ function ChatThread({ conversationId }: { conversationId: string }) {
 
       <View style={styles.footer}>
         {!!typingLabel && (
-          <Text accessibilityLiveRegion="polite" style={styles.typing} numberOfLines={1}>
+          <Text accessibilityLiveRegion="polite" style={styles.typing} numberOfLines={isGroup ? 2 : 1}>
             {typingLabel}
           </Text>
         )}
         {!!(pickerError || sendError) && <Text accessibilityLiveRegion="polite" style={styles.sendError}>{pickerError || sendError}</Text>}
+        {!!replyToId && (
+          <View style={styles.replyDraft}>
+            <View style={styles.replyDraftQuote}>
+              <MessageReplyQuote
+                name={replyTarget && (senderId(replyTarget) === meId ? 'Replying to your message' : `Replying to ${replyAuthor(replyTarget)}`)}
+                message={replyTarget}
+              />
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cancel reply"
+              disabled={sending}
+              onPress={() => { setReplyToId(undefined); sendMutation.reset(); }}
+              style={styles.cancelReply}
+            >
+              <Feather name="x" color={colors.muted} size={19} />
+            </Pressable>
+          </View>
+        )}
         {!!photo && (
           <View style={styles.attachment}>
             <Image accessibilityLabel="Selected photo preview" source={{ uri: photo.uri }} resizeMode="contain" style={styles.attachmentImage} />
@@ -575,6 +675,9 @@ function ChatThread({ conversationId }: { conversationId: string }) {
               <Text style={styles.photoOptionLabel}>Photo Library</Text>
             </Pressable>
           </View>
+        )}
+        {mention.active && mentionMembers && (
+          <GroupMentionSuggestions members={mentionMembers} query={mention.active.query} onSelect={mention.choose} />
         )}
         <View style={styles.composer}>
           {supportsPhotos && <Pressable
@@ -611,18 +714,16 @@ function ChatThread({ conversationId }: { conversationId: string }) {
             </Pressable>
           )}
           <TextInput
+            ref={composerInput}
             value={content}
-            onChangeText={(text) => {
-              setContent(text);
-              updateTyping(Boolean(text.trim()));
-            }}
-            onBlur={stopTyping}
+            {...mention.inputProps}
+            onBlur={() => { mention.inputProps.onBlur(); stopTyping(); }}
             accessibilityLabel={photo ? 'Write a photo caption' : 'Write a message'}
             placeholder={photo ? 'Add a caption…' : 'Write a message…'}
             placeholderTextColor={colors.muted}
             editable={composerReady}
             style={styles.input}
-            maxLength={4000}
+            maxLength={MESSAGE_MAX_LENGTH}
             multiline
           />
           <Pressable
@@ -635,7 +736,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                 stopTyping();
                 setPhotoOptionsOpen(false);
                 setPickerError('');
-                sendMutation.mutate({ text: trimmed, attachment: photo });
+                sendMutation.mutate({ text: trimmed, attachment: photo, replyToId });
               }
             }}
             style={({ pressed }) => [styles.send, !canSend && styles.sendDisabled, pressed && styles.sendPressed]}
@@ -669,8 +770,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
       {gifPickerOpen && composerReady && supportsGifs && (
         <ChatGifPicker
           sending={sendGif.isPending}
-          sendFailed={sendGif.isError}
-          onSend={(id) => { if (canPickGif) sendGif.mutate(id); }}
+          sendError={gifSendError}
+          onSend={(id) => {
+            if (!canPickGif || gifSendInFlight.current) return;
+            gifSendInFlight.current = true;
+            Keyboard.dismiss();
+            sendGif.mutate({ gifId: id, replyToId });
+          }}
           onClose={() => setGifPickerOpen(false)}
         />
       )}
@@ -686,14 +792,23 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           onClose={() => setReactionPicker(undefined)}
         />
       )}
+      {canViewReactionDetails && !lostGroupAccess && meId && senderId(reactionDetailsMessage) === meId && reactionDetailsMessage && (
+        <ReactionPeopleModal
+          target={{ type: 'message', conversationId, messageId: reactionDetailsMessage.id }}
+          viewerId={meId}
+          onClose={() => setReactionDetailsId(undefined)}
+        />
+      )}
       {selectedMessage && (
         <MessageActionsModal
           key={selectedMessage.id}
           initialContent={selectedMessage.content}
+          mentionMembers={mentionMembers}
           canEdit={supportsMessageActions && senderId(selectedMessage) === meId && (selectedMessage.type == null || selectedMessage.type === 'TEXT')}
           canDelete={supportsMessageActions && senderId(selectedMessage) === meId}
           busy={messageActionPending}
           failed={editMessage.isError || deleteMessage.isError}
+          onReply={canReply ? () => startReply(selectedMessage.id) : undefined}
           onSave={(text) => editMessage.mutate({ id: selectedMessage.id, text })}
           onDelete={() => deleteMessage.mutate(selectedMessage.id)}
           onClose={() => { if (!messageActionPending) setSelectedMessage(undefined); }}
@@ -742,6 +857,7 @@ const styles = StyleSheet.create({
   outgoingCol: { alignItems: 'flex-end' },
   groupSender: { color: colors.muted, fontSize: 12, marginStart: spacing.xs, marginBottom: spacing.xs },
   bubble: { maxWidth: '100%', borderRadius: 17, paddingHorizontal: 13, paddingVertical: 9 },
+  quotedMessage: { marginBottom: spacing.xs },
   incomingBubble: { backgroundColor: '#F0EDE5', borderTopLeftRadius: 6 },
   outgoingBubble: { backgroundColor: '#DDEFD8', borderTopRightRadius: 6 },
   shareBubble: { paddingHorizontal: 4, paddingVertical: 4 },
@@ -750,7 +866,7 @@ const styles = StyleSheet.create({
   photoCaption: { marginTop: spacing.xs },
   gifButtonText: { color: colors.primary, fontSize: 12, fontWeight: '800' },
   messageMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: spacing.xs, marginTop: 3 },
-  seenAvatars: { flexDirection: 'row', flexWrap: 'wrap', gap: 3, paddingHorizontal: 3, marginTop: 3 },
+  seenAvatars: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: 3 },
   outgoingSeenAvatars: { justifyContent: 'flex-end' },
   time: { color: colors.muted, fontSize: 11, lineHeight: 15, marginHorizontal: 3 },
   sharedPost: { padding: spacing.sm, width: 208, maxWidth: '100%', overflow: 'hidden' },
@@ -763,6 +879,9 @@ const styles = StyleSheet.create({
   retry: { color: colors.primary, fontSize: 14, fontWeight: '600', marginTop: spacing.sm },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },
   typing: { color: colors.muted, fontSize: 13, paddingHorizontal: spacing.md, paddingTop: spacing.xs },
+  replyDraft: { flexDirection: 'row', alignItems: 'center', marginHorizontal: spacing.md, marginTop: spacing.xs },
+  replyDraftQuote: { flex: 1, minWidth: 0 },
+  cancelReply: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   composer: { paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
   attachment: { marginHorizontal: spacing.md, marginTop: spacing.xs, padding: spacing.xs, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, backgroundColor: colors.background, borderRadius: radius.sm },
   attachmentImage: { width: 60, height: 56, borderRadius: radius.sm, backgroundColor: colors.card },

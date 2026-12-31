@@ -11,12 +11,11 @@ import {
   View,
 } from 'react-native';
 import { PostCard, colors, spacing } from '@internably/ui/src';
-import { ResourcesApi, type ProfilePeer } from '@/api/resources';
+import { ResourcesApi, type PostSummary, type ProfilePeer } from '@/api/resources';
 import { type ProfileSetupAccount } from '../auth/profile-setup';
 import { PROFILE_SETUP_QUERY_KEY } from '../auth/useProfileSetup';
 import ScreenContainer from '../shared/ScreenContainer';
 import PostReactionControl from './PostReactionControl';
-import type { ReactionSummary } from '../shared/Reactions';
 import FeedTopBar from '../shared/FeedTopBar';
 import PeerSearchResults from '../shared/PeerSearchResults';
 import SharePostModal from '../shared/SharePostModal';
@@ -25,26 +24,7 @@ import CommentsSheet from './CommentsSheet';
 import CreatePostModal from './CreatePostModal';
 import { usePostActions } from './usePostActions';
 
-type FeedPost = {
-  id: string;
-  content: string;
-  createdAt?: string;
-  imageUrl?: string | null;
-  likedByMe?: boolean;
-  myReaction?: ReactionSummary['myReaction'];
-  reactionCounts?: ReactionSummary['reactionCounts'];
-  author?: {
-    id?: string;
-    profile?: {
-      firstName?: string | null;
-      lastName?: string | null;
-      headline?: string | null;
-      school?: { name?: string | null } | null;
-      avatarUrl?: string | null;
-    };
-  };
-  _count?: { likes?: number; comments?: number };
-};
+type FeedPost = PostSummary;
 
 type NotificationItem = {
   isRead?: boolean;
@@ -180,6 +160,11 @@ export default function FeedScreen() {
                 timestamp={formatTime(item.createdAt)}
                 avatarUrl={item.author?.profile?.avatarUrl ?? null}
                 content={item.content}
+                mentions={item.mentions}
+                onPressMention={(id) => {
+                  if (id === viewerId) router.navigate('/(tabs)/profile');
+                  else router.push({ pathname: '/profile/[id]', params: { id } });
+                }}
                 imageUrl={item.imageUrl ?? null}
                 reactionControl={<PostReactionControl post={item} />}
                 comments={item._count?.comments ?? 0}

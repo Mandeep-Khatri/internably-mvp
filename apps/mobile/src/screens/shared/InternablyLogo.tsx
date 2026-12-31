@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
 import { colors, typography } from '@internably/ui/src';
 
 type InternablyLogoProps = {
@@ -8,6 +8,24 @@ type InternablyLogoProps = {
   withIcon?: boolean;
   withTagline?: boolean;
 };
+
+function Wordmark({ style, light, minimumFontScale }: {
+  style: StyleProp<TextStyle>;
+  light?: boolean;
+  minimumFontScale?: number;
+}) {
+  const fit = minimumFontScale !== undefined;
+  return (
+    <Text style={style} numberOfLines={fit ? 1 : undefined} adjustsFontSizeToFit={fit} minimumFontScale={minimumFontScale}>
+      <Text style={styles.intern}>Intern</Text>
+      <Text style={[styles.ably, light && styles.ablyLight]}>ably</Text>
+    </Text>
+  );
+}
+
+export function InternablyHeaderWordmark({ minimumFontScale = 0.8 }: { minimumFontScale?: number }) {
+  return <Wordmark style={styles.headerWord} minimumFontScale={minimumFontScale} />;
+}
 
 export default function InternablyLogo({
   compact,
@@ -28,10 +46,7 @@ export default function InternablyLogo({
         </View>
       )}
       <View>
-        <Text style={titleStyle}>
-          <Text style={styles.intern}>Intern</Text>
-          <Text style={[styles.ably, light && styles.ablyLight]}>ably</Text>
-        </Text>
+        <Wordmark style={titleStyle} light={light} />
         {withTagline && (
           <Text style={styles.tagline}>Where Interns Connect, Grow and Excel</Text>
         )}
@@ -80,6 +95,12 @@ const styles = StyleSheet.create({
   },
   wordCompact: {
     ...typography.screenTitle,
+  },
+  headerWord: {
+    ...typography.screenTitle,
+    lineHeight: 30,
+    includeFontPadding: false,
+    flexShrink: 1,
   },
   intern: {
     color: colors.primary,

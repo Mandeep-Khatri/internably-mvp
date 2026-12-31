@@ -1,4 +1,6 @@
 import { api } from './client';
+import type { MentionTag } from '@internably/ui/src';
+import type { ReactionSummary } from '../screens/shared/Reactions';
 
 export const incomingConnectionRequestsKey = ['connection-requests', 'incoming'] as const;
 
@@ -19,8 +21,10 @@ export type ConversationSummary = {
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
   gifMessagesEnabled?: boolean;
+  replyMessagesEnabled?: boolean;
   chatActionsEnabled?: boolean;
   messageActionsEnabled?: boolean;
+  reactionDetailsEnabled?: boolean;
   peerLastReadAt?: string | null;
   members?: Array<{ user?: ConversationUser; joinedAt?: string; lastReadAt?: string | null }>;
   messages?: Array<{
@@ -46,6 +50,24 @@ export type ProfilePeer = {
 };
 
 export type MessageRecipient = ProfilePeer & { isPeer: boolean };
+
+export type EditablePost = {
+  id: string;
+  content: string;
+  imageUrl?: string | null;
+  groupId?: string | null;
+  mentions?: MentionTag[];
+};
+
+export type PostSummary = EditablePost & Partial<ReactionSummary> & {
+  createdAt?: string;
+  authorId?: string;
+  author?: Partial<ProfilePeer>;
+  likedByMe?: boolean;
+  _count?: { likes?: number; comments?: number };
+};
+
+export type MyPostsPage = { items: PostSummary[]; nextCursor: string | null };
 
 export type ChatGroupInfo = {
   id: string;
@@ -77,7 +99,15 @@ export type CompanyLogoResource = {
 };
 
 export const ResourcesApi = {
-  feed: async () => (await api.get('/posts/feed')).data,
+  feed: async () => (await api.get<PostSummary[]>('/posts/feed')).data,
+  myPosts: async (after?: string, signal?: AbortSignal) => (
+    await api.get<MyPostsPage>('/posts/mine', { params: { after }, signal })
+  ).data,
+  postMentionStudents: async (q: string, groupId?: string | null, signal?: AbortSignal) => (
+    await api.get<Array<ProfilePeer & { username: string }>>('/posts/mention-students', {
+      params: { q, groupId: groupId ?? undefined }, signal,
+    })
+  ).data,
   groups: async () => (await api.get('/groups')).data,
   connections: async () => (await api.get('/connections')).data,
   incomingConnectionRequests: async () => (await api.get('/connections/requests/incoming')).data,
@@ -149,7 +179,7 @@ export const ResourcesApi = {
     payload: { content?: string; sharedPostId?: string },
   ) => (await api.post(`/conversations/${conversationId}/messages`, payload)).data,
   editMessage: async (conversationId: string, messageId: string, content: string) =>
-    (await api.patch<{ id: string; content: string; editedAt: string }>(
+    (await api.patch<{ id: string; content: string; editedAt: string; mentions?: MentionTag[] }>(
       `/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`, { content },
     )).data,
   deleteMessage: async (conversationId: string, messageId: string) => {
@@ -172,10 +202,10 @@ export const ResourcesApi = {
   usersSuggestions: async () => (await api.get('/users/suggestions')).data,
   createPost: async (payload: { content: string; imageUrl?: string; groupId?: string }) =>
     (await api.post('/posts', payload)).data,
-  updatePost: async (id: string, payload: { content: string; imageUrl?: string | null }) =>
-    (await api.patch<{ id: string; content: string; imageUrl?: string | null }>(`/posts/${id}`, payload)).data,
+  updatePost: async (id: string, payload: { content?: string; imageUrl?: string | null }) =>
+    (await api.patch<EditablePost>(`/posts/${id}`, payload)).data,
   deletePost: async (id: string) => { await api.delete(`/posts/${id}`); },
-  postById: async (id: string) => (await api.get(`/posts/${id}`)).data,
+  postById: async (id: string) => (await api.get<PostSummary | null>(`/posts/${id}`)).data,
   reportPost: async (id: string, payload: { reason: string; details?: string }) =>
     (await api.post(`/reports/posts/${id}`, payload)).data,
   reportUser: async (id: string, payload: { reason: string; details?: string }) =>

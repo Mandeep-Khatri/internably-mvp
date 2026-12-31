@@ -1,14 +1,16 @@
 import { Feather } from '@expo/vector-icons';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import * as ImagePicker from 'expo-image-picker';
-import React, { useState } from 'react';
-import { Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ActivityIndicator, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { PhotoUploadError, uploadPhoto } from '@/api/photo-upload';
-import { ResourcesApi } from '@/api/resources';
-import { type EditablePost, syncPostViews } from './post-cache';
+import { ResourcesApi, type EditablePost } from '@/api/resources';
+import { profileDisplayName } from '@/lib/profile-fields';
+import { myPostsKey, syncPostViews } from './post-cache';
+import { useMentionInput } from '../shared/useMentionInput';
 
 export type PostComposerAuthor = { username?: string | null; profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null };
 
@@ -21,6 +23,8 @@ type Props = {
 
 export default function CreatePostModal({ visible, onClose, author, editPost }: Props) {
   const [draft, setDraft] = useState(editPost?.content ?? '');
+  const mention = useMentionInput(draft, setDraft, visible);
+  const [mentionSearch, setMentionSearch] = useState<string>();
   const [existingImageUrl, setExistingImageUrl] = useState(editPost?.imageUrl ?? null);
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [uploadedUrl, setUploadedUrl] = useState<string>();
@@ -34,6 +38,19 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
   const previewUri = photo?.uri ?? existingImageUrl;
   const content = draft.trim();
   const hasChanges = !editPost || content !== editPost.content || Boolean(photo) || existingImageUrl !== (editPost.imageUrl ?? null);
+  const term = mention.active?.query.toLowerCase();
+  useEffect(() => {
+    if (term === undefined) return;
+    const timer = setTimeout(() => setMentionSearch(term), 180);
+    return () => clearTimeout(timer);
+  }, [term]);
+  const students = useQuery({
+    queryKey: ['post-mention-students', editPost?.groupId ?? null, mentionSearch],
+    queryFn: ({ signal }) => ResourcesApi.postMentionStudents(mentionSearch ?? '', editPost?.groupId, signal),
+    enabled: term !== undefined && term === mentionSearch,
+    staleTime: 30_000,
+    retry: false,
+  });
 
   const publish = useMutation({
     mutationFn: async () => {
@@ -53,7 +70,7 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
       try {
         if (editPost) {
           return await ResourcesApi.updatePost(editPost.id, {
-            content,
+            ...(content !== editPost.content && { content }),
             ...(imageUrl ? { imageUrl } : existingImageUrl !== (editPost.imageUrl ?? null) ? { imageUrl: existingImageUrl } : {}),
           });
         }
@@ -79,6 +96,7 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
       setMessage(undefined);
       onClose();
       void queryClient.invalidateQueries({ queryKey: ['feed'] });
+      void queryClient.invalidateQueries({ queryKey: myPostsKey });
     },
   });
   const busy = picking || publish.isPending;
@@ -134,7 +152,7 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
               </View>
               <TextInput
                 value={draft}
-                onChangeText={setDraft}
+                {...mention.inputProps}
                 multiline
                 editable={!publish.isPending}
                 accessibilityLabel="Post text"
@@ -142,6 +160,36 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
                 placeholderTextColor={colors.muted}
                 style={styles.input}
               />
+              {mention.active && !publish.isPending && (
+                <View style={styles.suggestions}>
+                  {term !== mentionSearch || students.isPending ? (
+                    <ActivityIndicator accessibilityLabel="Finding students" color={colors.primary} style={styles.suggestionStatus} />
+                  ) : students.isError ? (
+                    <Pressable accessibilityRole="button" onPress={() => void students.refetch()} style={styles.suggestionStatus}>
+                      <Text style={styles.hint}>Couldn’t find students. Tap to retry.</Text>
+                    </Pressable>
+                  ) : students.data?.length ? students.data.map((student) => {
+                    const name = profileDisplayName(student.profile, student.username);
+                    return (
+                      <Pressable
+                        key={student.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Mention ${name}, @${student.username}`}
+                        onPress={() => mention.choose(student.username)}
+                        style={styles.suggestionRow}
+                      >
+                        <Avatar name={name} uri={student.profile?.avatarUrl} size={34} />
+                        <View style={styles.authorCopy}>
+                          <Text style={styles.authorName} numberOfLines={1}>{name}</Text>
+                          <Text style={styles.hint} numberOfLines={1}>@{student.username}</Text>
+                        </View>
+                      </Pressable>
+                    );
+                  }) : (
+                    <Text style={[styles.hint, styles.suggestionStatus]}>No students found.</Text>
+                  )}
+                </View>
+              )}
               {!!previewUri && (
                 <View style={styles.preview}>
                   <Image accessibilityLabel="Post photo preview" accessible source={{ uri: previewUri }} style={styles.photo} resizeMode="contain" />
@@ -207,6 +255,9 @@ const styles = StyleSheet.create({
   authorName: { fontSize: 16, fontWeight: '700', color: colors.text },
   hint: { fontSize: 13, color: colors.muted, flexShrink: 1 },
   input: { minHeight: 136, padding: spacing.md, backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.md, textAlignVertical: 'top', fontSize: 16, lineHeight: 23, color: colors.text },
+  suggestions: { backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, borderRadius: radius.md },
+  suggestionRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 48, paddingHorizontal: spacing.md, paddingVertical: spacing.xs },
+  suggestionStatus: { padding: spacing.md },
   preview: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: '#EAE6DC' },
   photo: { width: '100%', height: 220 },
   remove: { position: 'absolute', right: spacing.sm, top: spacing.sm, width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: '#2E332F' },

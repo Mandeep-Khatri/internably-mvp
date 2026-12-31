@@ -3,13 +3,18 @@ import { Feather } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
+import { useMentionInput } from '../shared/useMentionInput';
+import GroupMentionSuggestions from './GroupMentionSuggestions';
+import type { GroupMentionMember } from './group-mention-members';
 
 type Props = {
   initialContent: string;
+  mentionMembers?: GroupMentionMember[];
   canEdit: boolean;
   canDelete: boolean;
   busy: boolean;
   failed: boolean;
+  onReply?: () => void;
   onSave: (content: string) => void;
   onDelete: () => void;
   onClose: () => void;
@@ -17,9 +22,10 @@ type Props = {
 
 const DESTRUCTIVE = '#B42318';
 
-export default function MessageActionsModal({ initialContent, canEdit, canDelete, busy, failed, onSave, onDelete, onClose }: Props) {
+export default function MessageActionsModal({ initialContent, mentionMembers, canEdit, canDelete, busy, failed, onReply, onSave, onDelete, onClose }: Props) {
   const [stage, setStage] = useState<'actions' | 'edit' | 'delete'>('actions');
   const [draft, setDraft] = useState(initialContent);
+  const mention = useMentionInput(draft, setDraft, Boolean(mentionMembers && stage === 'edit' && !busy), 4000);
   const content = draft.trim();
   const canSave = Boolean(content && content !== initialContent && !busy);
 
@@ -33,6 +39,12 @@ export default function MessageActionsModal({ initialContent, canEdit, canDelete
           </Text>
           {stage === 'actions' && (
             <View>
+              {!!onReply && (
+                <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={onReply}>
+                  <Feather name="corner-up-left" size={18} color={colors.text} />
+                  <Text style={styles.optionLabel}>Reply</Text>
+                </Pressable>
+              )}
               {!!initialContent && (
                 <Pressable accessibilityRole="button" disabled={busy} style={styles.option} onPress={async () => {
                   await Clipboard.setStringAsync(initialContent);
@@ -57,16 +69,21 @@ export default function MessageActionsModal({ initialContent, canEdit, canDelete
             </View>
           )}
           {stage === 'edit' && (
-            <TextInput
-              accessibilityLabel="Message text"
-              autoFocus
-              multiline
-              editable={!busy}
-              maxLength={4000}
-              value={draft}
-              onChangeText={setDraft}
-              style={styles.input}
-            />
+            <>
+              <TextInput
+                accessibilityLabel="Message text"
+                autoFocus
+                multiline
+                editable={!busy}
+                maxLength={4000}
+                value={draft}
+                {...mention.inputProps}
+                style={styles.input}
+              />
+              {mention.active && mentionMembers && (
+                <GroupMentionSuggestions members={mentionMembers} query={mention.active.query} onSelect={mention.choose} />
+              )}
+            </>
           )}
           {stage === 'delete' && <Text style={styles.description}>This removes the message from the chat for both people.</Text>}
           {failed && (

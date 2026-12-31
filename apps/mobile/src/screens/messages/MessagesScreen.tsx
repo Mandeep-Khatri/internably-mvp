@@ -6,6 +6,7 @@ import { ActivityIndicator, FlatList, Keyboard, Pressable, RefreshControl, Style
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import { InternablyHeaderWordmark } from '../shared/InternablyLogo';
 import ProfileAvatarLink from '../shared/ProfileAvatarLink';
 import ChatGroupAvatar from './ChatGroupAvatar';
 import { groupChatName, messageRequestsKey, studentName } from './messaging-display';
@@ -87,10 +88,10 @@ export default function MessagesScreen() {
     <ScreenContainer noPadding scroll={false}>
       <View style={styles.header}>
         <View style={styles.titleRow}>
-          <Text accessibilityRole="header" style={styles.title}>Messages</Text>
-          <Text style={styles.brandText} numberOfLines={1}>
-            <Text style={styles.brandIntern}>Intern</Text>ably
+          <Text accessibilityRole="header" style={styles.title} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+            Messages
           </Text>
+          <InternablyHeaderWordmark />
           <Pressable accessibilityRole="button" accessibilityLabel="New message" style={styles.compose}
             onPress={() => { Keyboard.dismiss(); router.push('/messages/new'); }}>
             <Feather name="edit" size={22} color={colors.primary} />
@@ -256,15 +257,6 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 15,
     paddingVertical: spacing.sm,
-  },
-  brandText: {
-    flexShrink: 1,
-    color: colors.text,
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  brandIntern: {
-    color: colors.primary,
   },
   listContent: {
     flexGrow: 1,

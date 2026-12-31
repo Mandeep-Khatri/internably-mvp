@@ -1,4 +1,4 @@
-name: Build Internably iOS 1.0.2 group chat update
+name: Build Internably iOS 1.0.2 combined update
 on:
   push:
     branches:

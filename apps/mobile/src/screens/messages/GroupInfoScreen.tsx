@@ -139,7 +139,7 @@ export default function GroupInfoScreen() {
       {group ? (
         <ScrollView contentContainerStyle={styles.content}>
           <View style={styles.intro}>
-            <ChatGroupAvatar id={id} viewerId={me.data?.id} photoId={group.photoId} size={62} />
+            <ChatGroupAvatar id={id} viewerId={me.data?.id} photoId={group.photoId} size={62} viewable />
             <Text accessibilityRole="header" style={styles.groupName}>{groupName}</Text>
             {group.canManage && (
               <Pressable accessibilityRole="button" style={styles.textButton} disabled={busy} onPress={() => setEditing(true)}>

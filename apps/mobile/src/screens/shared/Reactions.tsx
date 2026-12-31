@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, spacing, typography } from '@internably/ui/src';
 import { api } from '@/api/client';
 
-const REACTIONS = {
+export const REACTIONS = {
   LOVE: { emoji: '❤️', label: 'Love' },
   LIKE: { emoji: '👍', label: 'Like' },
   FIRE: { emoji: '🔥', label: 'Fire' },
@@ -112,7 +112,9 @@ export function ReactionPopup(props: ReactionOverlayProps) {
   );
 }
 
-export function ReactionCounts({ summary, inBubble = false }: { summary: Partial<ReactionSummary>; inBubble?: boolean }) {
+export function ReactionCounts({ summary, inBubble = false, singleBadge = false, onPress, onPressCount }: {
+  summary: Partial<ReactionSummary>; inBubble?: boolean; singleBadge?: boolean; onPress?: () => void; onPressCount?: () => void;
+}) {
   const { myReaction } = summary;
   const previousReaction = useRef(myReaction);
   const [scale] = useState(() => new Animated.Value(1));
@@ -138,43 +140,72 @@ export function ReactionCounts({ summary, inBubble = false }: { summary: Partial
     };
   }, [inBubble, myReaction, scale]);
 
-  const activeKinds = kinds.filter((kind) => (summary.reactionCounts?.[kind] ?? 0) > 0);
+  const countFor = (kind: ReactionKind) => summary.reactionCounts?.[kind] ?? 0;
+  const activeKinds = kinds.filter((kind) => countFor(kind) > 0);
   if (activeKinds.length === 0) return null;
-  if (myReaction && activeKinds.includes(myReaction)) {
-    activeKinds.splice(activeKinds.indexOf(myReaction), 1);
-    activeKinds.unshift(myReaction);
+  const ownKind = myReaction && activeKinds.includes(myReaction) ? myReaction : null;
+  if (ownKind) {
+    activeKinds.splice(activeKinds.indexOf(ownKind), 1);
+    activeKinds.unshift(ownKind);
   }
-  return (
+  const total = activeKinds.reduce((count, kind) => count + countFor(kind), 0);
+  const shownKinds = singleBadge
+    ? [ownKind ?? activeKinds.reduce((most, kind) => countFor(kind) > countFor(most) ? kind : most)]
+    : activeKinds;
+  const badges = (
     <View style={[styles.counts, inBubble && styles.bubbleCounts]}>
-      {activeKinds.map((kind) => {
+      {shownKinds.map((kind) => {
         const selected = kind === myReaction;
-        const count = summary.reactionCounts?.[kind] ?? 0;
+        const count = singleBadge ? total : countFor(kind);
         return (
           <Animated.View key={kind} style={[styles.badge, selected && styles.activeBadge, selected && { transform: [{ scale }] }]}>
-            <Text accessible accessibilityLabel={`${REACTIONS[kind].label}, ${count}`} style={styles.count}>
-              <Text style={styles.reactionEmoji}>{REACTIONS[kind].emoji}</Text>
-              {(!inBubble || count > 1) && ` ${count}`}
-            </Text>
+            {onPressCount ? (
+              <View style={styles.badgeRow}>
+                <Text style={styles.reactionEmoji}>{REACTIONS[kind].emoji}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel={`View reactions, ${count} ${REACTIONS[kind].label}`}
+                  style={styles.countTarget} onPress={(event) => { event.stopPropagation(); onPressCount(); }}>
+                  <Text style={styles.count}>{count}</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <Text accessible accessibilityLabel={`${REACTIONS[kind].label}, ${count}${singleBadge ? ' total' : ''}`} style={styles.count}>
+                <Text style={styles.reactionEmoji}>{REACTIONS[kind].emoji}</Text>
+                {(singleBadge || !inBubble || count > 1) && ` ${count}`}
+              </Text>
+            )}
           </Animated.View>
         );
       })}
     </View>
   );
+  if (!onPress) return badges;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`View ${total} ${total === 1 ? 'reaction' : 'reactions'}`}
+      onPress={(event) => { event.stopPropagation(); onPress(); }}
+    >
+      {badges}
+    </Pressable>
+  );
 }
 
 export function ReactionButton({
-  summary, busy, expanded, onSelect, onOpenPicker,
+  summary, busy, expanded, onSelect, onOpenPicker, onOpenReactions,
 }: {
   summary: ReactionSummary;
   busy: boolean;
   expanded: boolean;
   onSelect: (kind: ReactionKind | null) => void;
   onOpenPicker: (trigger: View) => void;
+  onOpenReactions?: () => void;
 }) {
   const trigger = useRef<View>(null);
   const quickReactionLabel = summary.myReaction
     ? `Remove ${REACTIONS[summary.myReaction].label} reaction`
     : 'React with Like';
+  const viewReactions = Object.values(summary.reactionCounts).some((count) => count > 0) ? onOpenReactions : undefined;
 
   function openPicker() {
     if (trigger.current) onOpenPicker(trigger.current);
@@ -188,15 +219,21 @@ export function ReactionButton({
       accessibilityLabel={quickReactionLabel}
       accessibilityHint="Press and hold to choose an emoji"
       accessibilityState={{ selected: !!summary.myReaction, disabled: busy, expanded }}
-      accessibilityActions={[{ name: 'longpress', label: 'Choose reaction' }]}
-      onAccessibilityAction={openPicker}
+      accessibilityActions={[
+        { name: 'longpress', label: 'Choose reaction' },
+        ...(viewReactions ? [{ name: 'viewReactions', label: 'View reactions' }] : []),
+      ]}
+      onAccessibilityAction={({ nativeEvent }) => {
+        if (nativeEvent.actionName === 'viewReactions') viewReactions?.();
+        else if (nativeEvent.actionName === 'longpress') openPicker();
+      }}
       disabled={busy}
       onLongPress={openPicker}
       onPress={() => onSelect(summary.myReaction ? null : 'LIKE')}
       style={styles.button}
     >
       {!summary.reactionCounts.LIKE && !summary.myReaction && <Feather name="thumbs-up" size={19} color={colors.muted} />}
-      <ReactionCounts summary={summary} />
+      <ReactionCounts summary={summary} onPressCount={viewReactions} />
     </Pressable>
   );
 }
@@ -218,6 +255,8 @@ const styles = StyleSheet.create({
   counts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
   bubbleCounts: { alignSelf: 'flex-end', marginTop: spacing.xs },
   badge: { backgroundColor: colors.surface, borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, paddingHorizontal: 6, paddingVertical: 2 },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  countTarget: { minHeight: 22, minWidth: 14, alignItems: 'center', justifyContent: 'center' },
   activeBadge: { backgroundColor: '#F1FAEF', borderColor: colors.primary },
   count: { ...typography.caption, color: colors.text },
   reactionEmoji: { fontSize: 15 },

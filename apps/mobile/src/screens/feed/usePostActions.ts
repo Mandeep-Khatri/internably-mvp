@@ -26,7 +26,7 @@ export function usePostActions(viewerId?: string) {
     },
   });
 
-  function actionsFor(post: ManagedPost, onReport: () => void) {
+  function actionsFor(post: ManagedPost, onReport?: () => void) {
     const authorId = post.authorId ?? post.author?.id;
     if (!viewerId || !authorId) return {};
     if (authorId !== viewerId) return { onReport };

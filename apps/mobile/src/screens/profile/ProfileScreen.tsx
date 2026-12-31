@@ -1,17 +1,24 @@
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Linking, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { colors, radius, spacing, typography } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { PostCard, colors, radius, spacing, typography } from '@internably/ui/src';
+import { ResourcesApi, type PostSummary } from '@/api/resources';
 import { signOut } from '@/api/sign-out';
 import { profileDisplayName } from '@/lib/profile-fields';
 import ProfileContent, { profileColors, type DisplayProfile } from './ProfileContent';
 import ScreenContainer from '../shared/ScreenContainer';
+import { InternablyHeaderWordmark } from '../shared/InternablyLogo';
 import PeerSearchField from '../shared/PeerSearchField';
 import PeerSearchResults from '../shared/PeerSearchResults';
+import SharePostModal from '../shared/SharePostModal';
+import CommentsSheet from '../feed/CommentsSheet';
+import CreatePostModal from '../feed/CreatePostModal';
+import PostReactionControl from '../feed/PostReactionControl';
+import { myPostsKey } from '../feed/post-cache';
+import { usePostActions } from '../feed/usePostActions';
 import { File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
 
@@ -33,8 +40,19 @@ export default function ProfileScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [uploading, setUploading] = useState<'avatar' | 'banner' | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [commentsPostId, setCommentsPostId] = useState<string | null>(null);
+  const [postToShare, setPostToShare] = useState<PostSummary | null>(null);
   const meQuery = useQuery<MeResponse>({ queryKey: ['me'], queryFn: ResourcesApi.usersMe });
   const connectionsQuery = useQuery<any[]>({ queryKey: ['connections'], queryFn: ResourcesApi.connections });
+  const viewer = meQuery.data;
+  const myPosts = useInfiniteQuery({
+    queryKey: [...myPostsKey, viewer?.id],
+    queryFn: ({ pageParam, signal }) => ResourcesApi.myPosts(pageParam, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: Boolean(viewer?.id),
+  });
+  const postActions = usePostActions(viewer?.id);
 
   const profile = meQuery.data?.profile;
   const name = profileDisplayName(profile, meQuery.data?.username);
@@ -50,6 +68,7 @@ export default function ProfileScreen() {
       const [result] = await Promise.all([
         meQuery.refetch({ cancelRefetch: false }),
         connectionsQuery.refetch({ cancelRefetch: false }),
+        ...(viewer ? [myPosts.refetch({ cancelRefetch: false })] : []),
       ]);
       if (result.isSuccess && !uploading) {
         // Use the refreshed URLs unless a new local preview appeared during the request.
@@ -170,10 +189,7 @@ export default function ProfileScreen() {
         <PeerSearchField value={search} onChangeText={setSearch} />
 
         <View style={styles.brandWrap}>
-          <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.9}>
-            <Text style={styles.brandIntern}>Intern</Text>
-            <Text style={styles.brandAbly}>ably</Text>
-          </Text>
+          <InternablyHeaderWordmark />
         </View>
 
         <View style={styles.actions}>
@@ -221,84 +237,129 @@ export default function ProfileScreen() {
         <PeerSearchResults term={trimmedSearch} />
       ) : (
         <FlatList
-          data={[]}
-          renderItem={() => null}
-          keyExtractor={(_, i) => `${i}`}
+          data={myPosts.data?.pages.flatMap((page) => page.items) ?? []}
+          keyExtractor={(post) => post.id}
+          renderItem={({ item }) => (
+            <PostCard
+              variant="feed"
+              authorName={name}
+              subtitle={profile?.headline ?? undefined}
+              avatarUrl={localAvatarUri ?? profile?.avatarUrl}
+              timestamp={item.createdAt ? new Date(item.createdAt).toLocaleDateString() : undefined}
+              content={item.content}
+              imageUrl={item.imageUrl}
+              mentions={item.mentions}
+              onPressMention={(id) => router.push({ pathname: '/profile/[id]', params: { id } })}
+              reactionControl={<PostReactionControl post={item} />}
+              comments={item._count?.comments ?? 0}
+              onComment={() => setCommentsPostId(item.id)}
+              onShare={() => setPostToShare(item)}
+              onPressPost={() => router.push({ pathname: '/posts/[id]', params: { id: item.id } })}
+              {...postActions.actionsFor(item)}
+            />
+          )}
           contentContainerStyle={styles.content}
           alwaysBounceVertical
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={refreshProfile} tintColor={colors.primary} colors={[colors.primary]} />
           }
           ListHeaderComponent={
-            <ProfileContent
-              profile={profile}
-              username={meQuery.data?.username}
-              avatarPreview={localAvatarUri}
-              coverPreview={localBannerUri}
-              hometown={profile?.hometown}
-              joinedAt={meQuery.data?.createdAt}
-              onAddUniversity={profile ? () => router.push('/profile/edit') : undefined}
-              coverAction={
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{ busy: uploading === 'banner', disabled: uploading !== null }}
-                  disabled={uploading !== null}
-                  onPress={() => pickImage('banner', setLocalBannerUri)}
-                  style={styles.bannerEditButton}
-                >
-                  {uploading === 'banner' ? <ActivityIndicator color={colors.surface} size="small" />
-                    : <Feather name="image" size={15} color={colors.surface} />}
-                  <Text style={styles.bannerEditText}>Edit Cover</Text>
-                </Pressable>
-              }
-              avatarAction={
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Edit profile photo"
-                  accessibilityState={{ busy: uploading === 'avatar', disabled: uploading !== null }}
-                  disabled={uploading !== null}
-                  hitSlop={4}
-                  onPress={() => pickImage('avatar', setLocalAvatarUri)}
-                  style={styles.avatarEditButton}
-                >
-                  {uploading === 'avatar' ? <ActivityIndicator color={profileColors.green} size="small" />
-                    : <Feather name="camera" size={18} color={profileColors.green} />}
-                </Pressable>
-              }
-              peers={hasPeerCount && (
-                <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')} style={styles.peerPill}>
-                  <Feather name="users" size={17} color={profileColors.green} />
-                  <Text style={styles.peerCount}>{peerCountLabel}</Text>
-                </Pressable>
-              )}
-              actions={
-                <View style={[styles.profileButtons, stackButtons && styles.stacked]}>
-                  <Pressable accessibilityRole="button" onPress={() => router.push('/profile/edit')} style={[styles.profileButton, styles.editProfileButton, stackButtons && styles.stackedItem]}>
-                    <Feather name="edit-2" size={18} color={colors.surface} />
-                    <Text style={styles.editProfileText}>Edit Profile</Text>
-                  </Pressable>
+            <>
+              <ProfileContent
+                profile={profile}
+                username={meQuery.data?.username}
+                avatarPreview={localAvatarUri}
+                coverPreview={localBannerUri}
+                hometown={profile?.hometown}
+                joinedAt={meQuery.data?.createdAt}
+                onAddUniversity={profile ? () => router.push('/profile/edit') : undefined}
+                coverAction={
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: !meQuery.data?.id }}
-                    disabled={!meQuery.data?.id}
-                    onPress={shareProfile}
-                    style={[styles.profileButton, styles.shareProfileButton, stackButtons && styles.stackedItem, !meQuery.data?.id && styles.disabledButton]}
+                    accessibilityState={{ busy: uploading === 'banner', disabled: uploading !== null }}
+                    disabled={uploading !== null}
+                    onPress={() => pickImage('banner', setLocalBannerUri)}
+                    style={styles.bannerEditButton}
                   >
-                    <Feather name="share" size={18} color={profileColors.green} />
-                    <Text style={styles.shareProfileText}>Share Profile</Text>
+                    {uploading === 'banner' ? <ActivityIndicator color={colors.surface} size="small" />
+                      : <Feather name="image" size={15} color={colors.surface} />}
+                    <Text style={styles.bannerEditText}>Edit Cover</Text>
                   </Pressable>
-                </View>
-              }
-            />
+                }
+                avatarAction={
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Edit profile photo"
+                    accessibilityState={{ busy: uploading === 'avatar', disabled: uploading !== null }}
+                    disabled={uploading !== null}
+                    hitSlop={4}
+                    onPress={() => pickImage('avatar', setLocalAvatarUri)}
+                    style={styles.avatarEditButton}
+                  >
+                    {uploading === 'avatar' ? <ActivityIndicator color={profileColors.green} size="small" />
+                      : <Feather name="camera" size={18} color={profileColors.green} />}
+                  </Pressable>
+                }
+                peers={hasPeerCount && (
+                  <Pressable accessibilityRole="link" accessibilityHint="Opens your peers list" onPress={() => router.push('/profile/peers')} style={styles.peerPill}>
+                    <Feather name="users" size={17} color={profileColors.green} />
+                    <Text style={styles.peerCount}>{peerCountLabel}</Text>
+                  </Pressable>
+                )}
+                actions={
+                  <View style={[styles.profileButtons, stackButtons && styles.stacked]}>
+                    <Pressable accessibilityRole="button" onPress={() => router.push('/profile/edit')} style={[styles.profileButton, styles.editProfileButton, stackButtons && styles.stackedItem]}>
+                      <Feather name="edit-2" size={18} color={colors.surface} />
+                      <Text style={styles.editProfileText}>Edit Profile</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ disabled: !meQuery.data?.id }}
+                      disabled={!meQuery.data?.id}
+                      onPress={shareProfile}
+                      style={[styles.profileButton, styles.shareProfileButton, stackButtons && styles.stackedItem, !meQuery.data?.id && styles.disabledButton]}
+                    >
+                      <Feather name="share" size={18} color={profileColors.green} />
+                      <Text style={styles.shareProfileText}>Share Profile</Text>
+                    </Pressable>
+                  </View>
+                }
+              />
+              <Pressable accessibilityRole="button" onPress={handleLogout} style={[styles.card, styles.logout]}>
+                <Feather name="log-out" size={19} color={logoutColor} />
+                <Text style={styles.logoutText}>Log out</Text>
+              </Pressable>
+              <Text accessibilityRole="header" style={styles.postsTitle}>My Posts</Text>
+            </>
+          }
+          ListEmptyComponent={
+            myPosts.isPending ? <ActivityIndicator accessibilityLabel="Loading your posts" color={colors.primary} style={styles.postsStatus} /> :
+            myPosts.isError ? (
+              <Pressable accessibilityRole="button" onPress={() => void myPosts.refetch()} style={styles.postsStatus}>
+                <Text style={styles.postsMessage}>Couldn’t load your posts. Tap to retry.</Text>
+              </Pressable>
+            ) : !myPosts.hasNextPage ? (
+              <Text style={[styles.postsMessage, styles.postsStatus]}>Your posts will appear here.</Text>
+            ) : null
           }
           ListFooterComponent={
-            <Pressable accessibilityRole="button" onPress={handleLogout} style={[styles.card, styles.logout]}>
-              <Feather name="log-out" size={19} color={logoutColor} />
-              <Text style={styles.logoutText}>Log out</Text>
-            </Pressable>
+            myPosts.hasNextPage ? (
+              <Pressable accessibilityRole="button" disabled={myPosts.isFetching} onPress={() => void myPosts.fetchNextPage()} style={styles.postsStatus}>
+                {myPosts.isFetchingNextPage ? <ActivityIndicator accessibilityLabel="Loading more posts" color={colors.primary} /> : (
+                  <Text style={styles.morePosts}>{myPosts.isFetchNextPageError ? 'Retry loading posts' : 'Load more posts'}</Text>
+                )}
+              </Pressable>
+            ) : null
           }
         />
       )}
+      {postActions.editingPost && (
+        <CreatePostModal key={postActions.editingPost.id} visible author={viewer} editPost={postActions.editingPost} onClose={postActions.closeEditor} />
+      )}
+      {commentsPostId && (
+        <CommentsSheet key={commentsPostId} postId={commentsPostId} author={viewer} onClose={() => setCommentsPostId(null)} />
+      )}
+      <SharePostModal visible={Boolean(postToShare)} post={postToShare} onClose={() => setPostToShare(null)} />
     </ScreenContainer>
   );
 }
@@ -320,18 +381,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-  },
-  brandText: {
-    ...typography.screenTitle,
-    fontSize: 23,
-    lineHeight: 30,
-    includeFontPadding: false,
-  },
-  brandIntern: {
-    color: colors.primary,
-  },
-  brandAbly: {
-    color: '#111111',
   },
   actions: {
     width: 40,
@@ -387,6 +436,10 @@ const styles = StyleSheet.create({
     maxWidth: 620,
     paddingBottom: spacing.md,
   },
+  postsTitle: { ...typography.sectionHeader, color: colors.text, paddingHorizontal: spacing.md, marginTop: spacing.md, marginBottom: spacing.sm },
+  postsStatus: { padding: spacing.md },
+  postsMessage: { ...typography.secondary, color: colors.muted },
+  morePosts: { ...typography.secondary, textAlign: 'center', fontWeight: '700', color: colors.primary },
   bannerEditButton: {
     position: 'absolute',
     right: spacing.sm,

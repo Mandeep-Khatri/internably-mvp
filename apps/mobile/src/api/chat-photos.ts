@@ -76,10 +76,11 @@ function photoDraft(uri?: string, base64?: string | null): ChatPhotoDraft {
   return { uri, base64 };
 }
 
-export async function sendChatPhoto<Message>(conversationId: string, content: string, photo: ChatPhotoDraft) {
+export async function sendChatPhoto<Message>(conversationId: string, content: string, photo: ChatPhotoDraft, replyToId?: string) {
   return (await api.post<Message>(`/conversations/${encodeURIComponent(conversationId)}/photo-messages`, {
     content,
     imageBase64: photo.base64,
+    ...(replyToId && { replyToId }),
   }, { timeout: 30_000 })).data;
 }
 

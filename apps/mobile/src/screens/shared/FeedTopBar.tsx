@@ -2,6 +2,7 @@ import { Feather } from '@expo/vector-icons';
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, spacing, typography } from '@internably/ui/src';
+import { InternablyHeaderWordmark } from './InternablyLogo';
 import PeerSearchField from './PeerSearchField';
 
 type FeedTopBarProps = {
@@ -27,10 +28,7 @@ export default function FeedTopBar({
         <PeerSearchField value={searchValue} onChangeText={onSearchChange} />
 
         <View style={styles.brandWrap}>
-          <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-            <Text style={styles.brandIntern}>Intern</Text>
-            <Text style={styles.brandAbly}>ably</Text>
-          </Text>
+          <InternablyHeaderWordmark />
         </View>
 
         <View style={styles.actions}>
@@ -77,17 +75,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-  },
-  brandText: {
-    ...typography.screenTitle,
-    lineHeight: 30,
-    includeFontPadding: false,
-  },
-  brandIntern: {
-    color: colors.primary,
-  },
-  brandAbly: {
-    color: '#111111',
   },
   actions: {
     width: 84,

@@ -6,6 +6,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, SectionL
 import { Avatar, ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
 import { ResourcesApi, incomingConnectionRequestsKey } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import { InternablyHeaderWordmark } from '../shared/InternablyLogo';
 import PeerSearchField from '../shared/PeerSearchField';
 import PeerSearchResults from '../shared/PeerSearchResults';
 
@@ -246,10 +247,7 @@ export default function GrowScreen() {
       <View style={styles.headerRow}>
         <PeerSearchField value={query} onChangeText={setQuery} />
         <View style={styles.logoWrap}>
-          <Text style={styles.brandText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.9}>
-            <Text style={styles.brandIntern}>Intern</Text>
-            <Text style={styles.brandAbly}>ably</Text>
-          </Text>
+          <InternablyHeaderWordmark />
         </View>
       </View>
 
@@ -464,18 +462,6 @@ const styles = StyleSheet.create({
     width: 136,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  brandText: {
-    ...typography.screenTitle,
-    fontSize: 23,
-    lineHeight: 30,
-    includeFontPadding: false,
-  },
-  brandIntern: {
-    color: colors.primary,
-  },
-  brandAbly: {
-    color: '#111111',
   },
   segmented: {
     flexDirection: 'row',

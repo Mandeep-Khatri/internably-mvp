@@ -3,37 +3,16 @@ import { router, useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import { PostCard, colors, spacing, typography } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, type PostSummary } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import PostReactionControl from './PostReactionControl';
-import type { ReactionSummary } from '../shared/Reactions';
 import SharePostModal from '../shared/SharePostModal';
 import ReportModal from '../shared/ReportModal';
 import CommentsSheet, { type CommentAuthor } from './CommentsSheet';
 import CreatePostModal from './CreatePostModal';
 import { usePostActions } from './usePostActions';
 
-type PostDetail = {
-  id: string;
-  content: string;
-  createdAt?: string;
-  imageUrl?: string | null;
-  likedByMe?: boolean;
-  myReaction?: ReactionSummary['myReaction'];
-  reactionCounts?: ReactionSummary['reactionCounts'];
-  author?: {
-    id?: string;
-    profile?: {
-      firstName?: string | null;
-      lastName?: string | null;
-      headline?: string | null;
-      avatarUrl?: string | null;
-    };
-  };
-  _count?: { likes?: number; comments?: number };
-};
-
-function postAuthorName(post?: PostDetail | null) {
+function postAuthorName(post?: PostSummary | null) {
   const first = post?.author?.profile?.firstName?.trim() ?? '';
   const last = post?.author?.profile?.lastName?.trim() ?? '';
   const full = `${first} ${last}`.trim();
@@ -47,7 +26,7 @@ export default function PostDetailScreen() {
   const [shareVisible, setShareVisible] = useState(false);
   const [reportVisible, setReportVisible] = useState(false);
 
-  const postQuery = useQuery<PostDetail | null>({
+  const postQuery = useQuery<PostSummary | null>({
     queryKey: ['post', postId],
     queryFn: () => ResourcesApi.postById(postId),
     enabled: Boolean(postId),
@@ -77,6 +56,11 @@ export default function PostDetailScreen() {
           timestamp={post.createdAt ? new Date(post.createdAt).toLocaleDateString() : undefined}
           avatarUrl={post.author?.profile?.avatarUrl ?? null}
           content={post.content}
+          mentions={post.mentions}
+          onPressMention={(id) => {
+            if (id === meQuery.data?.id) router.navigate('/(tabs)/profile');
+            else router.push({ pathname: '/profile/[id]', params: { id } });
+          }}
           imageUrl={post.imageUrl ?? null}
           reactionControl={<PostReactionControl post={post} />}
           comments={post._count?.comments ?? 0}

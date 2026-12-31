@@ -34,9 +34,11 @@ function timestamp(value?: string) {
 const activities: Partial<Record<string, { action: string; icon: React.ComponentProps<typeof Feather>['name'] }>> = {
   MESSAGE: { action: 'sent you a message.', icon: 'message-circle' },
   CONNECTION_REQUEST: { action: 'sent you a connection request.', icon: 'user-plus' },
+  CONNECTION_REQUEST_REMINDER: { action: 'has a pending connection request for you.', icon: 'clock' },
   CONNECTION_ACCEPTED: { action: 'accepted your connection request.', icon: 'user-check' },
   POST_LIKE: { action: 'liked your post.', icon: 'heart' },
   POST_COMMENT: { action: 'commented on your post.', icon: 'message-square' },
+  POST_MENTION: { action: 'mentioned you in a post.', icon: 'at-sign' },
   GROUP_UPDATE: { action: 'posted a group update.', icon: 'users' },
 };
 

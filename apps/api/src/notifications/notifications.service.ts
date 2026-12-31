@@ -5,6 +5,38 @@ import { PrismaService } from '../prisma/prisma.service';
 type NotificationDetails = {
   actorId?: string;
   pushData?: Record<string, string>;
+  pushAction?: string;
+};
+
+type ActivityNotificationInput = {
+  userId: string;
+  type: NotificationType;
+  title: string;
+  body: string;
+  entityId?: string;
+  actorId?: string;
+};
+
+const actorNameSelect = {
+  username: true,
+  profile: { select: { firstName: true, lastName: true } },
+} as const;
+
+export function notificationActorName(actor?: {
+  username?: string | null;
+  profile?: { firstName?: string | null; lastName?: string | null } | null;
+} | null) {
+  const profileName = [actor?.profile?.firstName, actor?.profile?.lastName]
+    .map((name) => name?.trim()).filter(Boolean).join(' ');
+  const name = profileName || actor?.username?.trim();
+  return name && [...name.replace(/\s+/g, ' ')].slice(0, 80).join('');
+}
+
+const messagePushActions: Record<MessageType, { direct: string; group: string }> = {
+  TEXT: { direct: 'Sent you a message.', group: 'Sent a message in your group chat.' },
+  PHOTO: { direct: 'Sent you a photo.', group: 'Sent a photo in your group chat.' },
+  GIF: { direct: 'Sent you a GIF.', group: 'Sent a GIF in your group chat.' },
+  POST_SHARE: { direct: 'Shared a post with you.', group: 'Shared a post in your group chat.' },
 };
 
 @Injectable()
@@ -104,18 +136,30 @@ export class NotificationsService {
     entityId?: string,
     details?: NotificationDetails,
   ) {
-    const notification = await this.prisma.notification.create({
-      data: {
-        userId,
-        type,
-        title,
-        body,
-        entityId,
-        actorId: details?.actorId,
-      },
+    const { actor, ...notification } = await this.recordActivity(this.prisma, {
+      userId, type, title, body, entityId, actorId: details?.actorId,
     });
-    await this.sendPushToUsers([userId], title, body, details?.pushData);
+    await this.sendActivityPush({ userId, title, body, actor }, details);
     return notification;
+  }
+
+  recordActivity(db: Pick<Prisma.TransactionClient, 'notification'>, data: ActivityNotificationInput) {
+    return db.notification.create({ data, include: { actor: { select: actorNameSelect } } });
+  }
+
+  async sendActivityPush(
+    { userId, title, body, actor }: {
+      userId: string;
+      title: string;
+      body: string;
+      actor: Parameters<typeof notificationActorName>[0];
+    },
+    details?: Pick<NotificationDetails, 'pushAction' | 'pushData'>,
+  ) {
+    const action = details?.pushAction;
+    const name = action ? notificationActorName(actor) : undefined;
+    const push = name && action ? { title: name, body: action } : { title, body };
+    await this.sendPushToUsers([userId], push.title, push.body, details?.pushData);
   }
 
   async recordMessage(
@@ -152,10 +196,17 @@ export class NotificationsService {
     }
   }
 
-  sendMessagePush(recipients: string[], conversationId: string, group = false) {
-    return this.sendPushToUsers(recipients, 'Internably', 'You have a new message.', {
-      kind: 'message', conversationId,
-    }, group);
+  sendMessagePush(
+    recipients: string[],
+    message: { conversationId: string; type: MessageType; senderName?: string },
+    group = false,
+  ) {
+    const { conversationId, type, senderName } = message;
+    const action = messagePushActions[type][group ? 'group' : 'direct'];
+    return this.sendPushToUsers(
+      recipients, senderName || 'Internably', senderName ? action : 'You have a new message.',
+      { kind: 'message', conversationId }, group,
+    );
   }
 
   private async sendPushToUsers(
@@ -182,12 +233,11 @@ export class NotificationsService {
       return;
     }
 
-    const privateMessage = data?.kind === 'message';
     const messages = devices.map(({ token, userId }) => ({
       to: token,
       sound: 'default',
-      title: privateMessage ? 'Internably' : title,
-      body: privateMessage ? 'You have a new message.' : body,
+      title,
+      body,
       data: { ...data, recipientId: userId },
     }));
 

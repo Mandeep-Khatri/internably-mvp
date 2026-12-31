@@ -19,7 +19,7 @@ describe('MessagesService', () => {
       findMany: jest.fn(),
       findUnique: jest.fn(),
     },
-    conversationMember: { findUnique: jest.fn(), update: jest.fn() },
+    conversationMember: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     message: {
       create: jest.fn(),
       findMany: jest.fn(),
@@ -38,7 +38,10 @@ describe('MessagesService', () => {
     notification: { deleteMany: jest.fn(), updateMany: jest.fn() },
   };
   const notifications = { recordMessage: jest.fn(), sendMessagePush: jest.fn() };
-  const gateway = { emitMessage: jest.fn(), emitRead: jest.fn(), emitHistoryCleared: jest.fn(), emitMessageChanged: jest.fn() };
+  const gateway = {
+    emitMessage: jest.fn(), emitGroupMessage: jest.fn(), emitRead: jest.fn(),
+    emitHistoryCleared: jest.fn(), emitMessageChanged: jest.fn(),
+  };
 
   let service: MessagesService;
 
@@ -47,6 +50,7 @@ describe('MessagesService', () => {
     prisma.$transaction.mockImplementation((run) => run(transaction));
     transaction.$queryRaw.mockImplementation((sql: TemplateStringsArray, _threadId: string, members: Prisma.Sql) => {
       if (sql[0].includes('clock_timestamp')) return [{ now: new Date('2026-12-26T18:00:00Z') }];
+      if (sql[0].includes('FROM "Conversation"')) return [{ id: _threadId }];
       return members.values.map((userId) => ({ userId, lastReadAt: null, historyClearedAt: null }));
     });
     transaction.notification.updateMany.mockResolvedValue({ count: 0 });
@@ -112,7 +116,10 @@ describe('MessagesService', () => {
     prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
     prisma.connection.findUnique.mockResolvedValueOnce({ id: 'connection' });
     prisma.block.findFirst.mockResolvedValueOnce(null);
-    const message = { id: 'message', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123' };
+    const message = {
+      id: 'message', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123', senderId: 'viewer',
+      sender: { username: 'bryson', profile: { firstName: 'Bryson', lastName: 'Hannah' } },
+    };
     prisma.message.create.mockResolvedValueOnce(message);
 
     await expect(service.sendGif('viewer', 'thread', 'gif123')).resolves.toEqual(message);
@@ -120,16 +127,50 @@ describe('MessagesService', () => {
       data: { conversationId: 'thread', senderId: 'viewer', type: 'GIF', content: 'Sent a GIF', gifId: 'gif123', createdAt: expect.any(Date) },
     }));
     expect(gateway.emitMessage).toHaveBeenCalledWith(['peer'], expect.objectContaining({
-      conversationId: 'thread', messageId: 'message', type: 'GIF',
+      conversationId: 'thread', messageId: 'message', type: 'GIF', senderId: 'viewer',
     }));
     expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, ['peer'], message);
-    expect(notifications.sendMessagePush).toHaveBeenCalledWith(['peer'], 'thread');
+    expect(notifications.sendMessagePush).toHaveBeenCalledWith(
+      ['peer'], { conversationId: 'thread', type: 'GIF', senderName: 'Bryson Hannah' }, false,
+    );
   });
 
   it('rejects a GIF send when the sender is outside the conversation', async () => {
     prisma.conversation.findUnique.mockResolvedValueOnce({ members: [{ userId: 'viewer' }, { userId: 'peer' }] });
 
     await expect(service.sendGif('outsider', 'thread', 'gif123')).rejects.toBeInstanceOf(NotFoundException);
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['PHOTO', 'GIF'] as const)('delivers a group %s to members without requiring peer connections', async (type) => {
+    const members = ['sender', 'first', 'second'].map((userId) => ({ userId }));
+    prisma.conversation.findUnique.mockResolvedValue({ groupKey: 'group', members });
+    prisma.conversationMember.findMany.mockResolvedValue(members);
+    prisma.block.findFirst.mockResolvedValue(null);
+    const message = { id: 'message', type, senderId: 'sender', content: type === 'PHOTO' ? 'Group photo' : 'Sent a GIF' };
+    prisma.message.create.mockResolvedValueOnce(message);
+
+    const sent = type === 'PHOTO'
+      ? await service.sendPhoto('sender', 'thread', { imageBase64: PNG, content: 'Group photo' })
+      : await service.sendGif('sender', 'thread', 'gif123');
+
+    expect(sent).toEqual(message);
+    expect(prisma.connection.findUnique).not.toHaveBeenCalled();
+    expect(gateway.emitGroupMessage).toHaveBeenCalledWith(['first', 'second'], {
+      conversationId: 'thread', messageId: 'message', type, senderId: 'sender', senderName: 'A connection', senderAvatarUrl: undefined,
+    });
+    expect(notifications.sendMessagePush).toHaveBeenCalledWith(
+      ['first', 'second'], { conversationId: 'thread', type, senderName: undefined }, true,
+    );
+  });
+
+  it('does not save a group attachment if the last recipient leaves before the send gets the group lock', async () => {
+    const sender = { userId: 'sender' };
+    prisma.conversation.findUnique.mockResolvedValue({ groupKey: 'group', members: [sender, { userId: 'leaving' }] });
+    prisma.conversationMember.findMany.mockResolvedValue([sender]);
+    prisma.block.findFirst.mockResolvedValue(null);
+
+    await expect(service.sendPhoto('sender', 'thread', { imageBase64: PNG })).rejects.toBeInstanceOf(BadRequestException);
     expect(prisma.message.create).not.toHaveBeenCalled();
   });
 
@@ -340,10 +381,10 @@ describe('MessagesService', () => {
     prisma.conversation.findUnique.mockResolvedValue({ members: [{ userId: 'user-a' }, { userId: 'user-b' }] });
     prisma.connection.findUnique.mockResolvedValue({ id: 'connection-1' });
     prisma.block.findFirst.mockResolvedValue(null);
-    prisma.message.create.mockResolvedValue({ id: 'message-1', type: 'PHOTO', content: '' });
+    prisma.message.create.mockResolvedValue({ id: 'message-1', type: 'PHOTO', content: '', senderId: 'user-a' });
 
     await expect(service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG })).resolves.toEqual({
-      id: 'message-1', type: 'PHOTO', content: '',
+      id: 'message-1', type: 'PHOTO', content: '', senderId: 'user-a',
     });
     await service.sendPhoto('user-a', 'conversation-1', { imageBase64: PNG, content: ' Caption ' });
     expect(prisma.message.create).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -353,7 +394,7 @@ describe('MessagesService', () => {
       },
     }));
     expect(gateway.emitMessage).toHaveBeenCalledWith(['user-b'], {
-      conversationId: 'conversation-1', messageId: 'message-1', type: 'PHOTO',
+      conversationId: 'conversation-1', messageId: 'message-1', type: 'PHOTO', senderId: 'user-a',
       senderName: 'A connection', senderAvatarUrl: undefined,
     });
     expect(notifications.recordMessage).toHaveBeenCalledWith(transaction, ['user-b'], expect.objectContaining({ type: 'PHOTO' }));
@@ -422,6 +463,7 @@ describe('MessagesService', () => {
       conversationId: 'conversation-1',
       messageId: 'message-1',
       type: 'POST_SHARE',
+      senderId: 'user-a',
       senderName: 'A connection',
       senderAvatarUrl: undefined,
     });
@@ -437,6 +479,7 @@ describe('MessagesService', () => {
     prisma.message.create.mockResolvedValue({
       id: 'message-2',
       type: 'TEXT',
+      senderId: 'user-a',
       content: 'Private message',
       sender: { username: 'member', profile: { firstName: 'Test', lastName: 'Member' } },
     });
@@ -446,6 +489,7 @@ describe('MessagesService', () => {
       conversationId: 'conversation-1',
       messageId: 'message-2',
       type: 'TEXT',
+      senderId: 'user-a',
       senderName: 'Test Member',
       senderAvatarUrl: undefined,
     });
@@ -482,7 +526,8 @@ describe('MessagesService', () => {
     prisma.message.findFirst.mockResolvedValueOnce({ createdAt: secondAt });
     await service.sendMessage(sender.userId, 'thread', { content: 'After you read' });
     expect(notifications.sendMessagePush.mock.calls).toEqual([
-      [[receiver.userId], 'thread'], [[receiver.userId], 'thread'],
+      [[receiver.userId], { conversationId: 'thread', type: 'TEXT', senderName: undefined }, false],
+      [[receiver.userId], { conversationId: 'thread', type: 'TEXT', senderName: undefined }, false],
     ]);
     expect(notifications.recordMessage).toHaveBeenCalledTimes(2);
     expect(notifications.recordMessage).toHaveBeenNthCalledWith(2, transaction, [receiver.userId], expect.objectContaining({

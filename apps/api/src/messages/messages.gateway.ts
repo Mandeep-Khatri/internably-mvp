@@ -10,6 +10,7 @@ import { MessageAccessService } from './message-access.service';
 type MessageNotice = {
   conversationId: string;
   messageId: string;
+  senderId: string;
   senderName: string;
   senderAvatarUrl?: string | null;
   type: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF';
@@ -81,6 +82,10 @@ export class MessagesGateway implements OnGatewayInit<Namespace>, OnGatewayConne
   emitMessagingRequests(userIds: string[]) {
     if (!userIds.length) return;
     this.namespace?.to(userIds.map((id) => this.userRoom(id))).emit('messaging:requests-changed');
+  }
+
+  emitGroupDeparture(userId: string, conversationId: string) {
+    this.namespace?.to(this.userRoom(userId)).emit('group-membership:ended', { conversationId });
   }
 
   emitHistoryCleared(userId: string, conversationId: string, clearedAt: string) {

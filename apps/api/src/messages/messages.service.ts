@@ -9,7 +9,7 @@ import { MessageType, NotificationType, Prisma, type Message, type ReactionKind 
 import { reactionSelect, summarizeReactions } from '../common/reactions';
 import { lockMessagingUsers, messagingBlocks } from '../common/messaging-pair';
 import { PrismaService } from '../prisma/prisma.service';
-import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationsService, notificationActorName } from '../notifications/notifications.service';
 import { EditMessageDto, SendMessageDto, SendPhotoMessageDto } from './dto/messages.dto';
 import { decodeChatPhoto } from './chat-photo';
 import { MessagesGateway } from './messages.gateway';
@@ -29,6 +29,8 @@ type MessageRecipient = {
   userId: string;
   lastReadAt: Date | null;
   historyClearedAt: Date | null;
+  groupMuted: boolean;
+  groupNotificationsResumedAt: Date | null;
 };
 
 function handleMissingMessage(error: unknown): never {
@@ -53,7 +55,8 @@ export class MessagesService {
     const conversations = await this.prisma.conversation.findMany({
       where: { members: { some: { userId } }, ...(!includeGroups && { groupKey: null }) },
       include: {
-        members: { select: { ...membershipSummary, user: chatUser, historyClearedAt: true } },
+        members: { select: { ...membershipSummary, user: chatUser, historyClearedAt: true, groupMuted: true } },
+        groupPhoto: { select: { id: true } },
         messages: {
           orderBy: { createdAt: 'desc' },
           take: 1,
@@ -87,6 +90,7 @@ export class MessagesService {
         createdAt: conversation.createdAt,
         kind: conversation.groupKey || conversation.members.length > 2 ? 'GROUP' : 'DIRECT',
         title: conversation.title,
+        ...(conversation.groupKey && { photoId: conversation.groupPhoto?.id ?? null, muted: ownMembership?.groupMuted ?? false }),
         messages: conversation.messages,
         members: conversation.members.map(({ conversationId, userId, joinedAt, lastReadAt, user }) =>
           ({ conversationId, userId, joinedAt, lastReadAt, user })),
@@ -104,7 +108,10 @@ export class MessagesService {
   async conversation(userId: string, conversationId: string) {
     const conversation = await this.prisma.conversation.findFirst({
       where: { id: conversationId, members: { some: { userId } } },
-      select: { id: true, groupKey: true, title: true, members: { select: { ...participant, lastReadAt: true } } },
+      select: {
+        id: true, groupKey: true, title: true, groupPhoto: { select: { id: true } },
+        members: { select: { ...participant, lastReadAt: true } },
+      },
     });
     if (!conversation) throw new NotFoundException('Conversation not found');
     const isGroup = Boolean(conversation.groupKey) || conversation.members.length > 2;
@@ -114,6 +121,7 @@ export class MessagesService {
       id: conversation.id,
       kind: isGroup ? 'GROUP' : 'DIRECT',
       title: conversation.title,
+      ...(conversation.groupKey && { photoId: conversation.groupPhoto?.id ?? null }),
       members: conversation.members.map(({ userId, user }) => ({ userId, user })),
       photoMessagesEnabled: true,
       gifMessagesEnabled: true,
@@ -392,7 +400,7 @@ export class MessagesService {
   private lockMembers(tx: Prisma.TransactionClient, conversationId: string, userIds: string[]) {
     // Send, read, and clear serialize on the same rows. A stable lock order allows messages in both directions.
     return tx.$queryRaw<MessageRecipient[]>`
-      SELECT "userId", "lastReadAt", "historyClearedAt"
+      SELECT "userId", "lastReadAt", "historyClearedAt", "groupMuted", "groupNotificationsResumedAt"
       FROM "ConversationMember"
       WHERE "conversationId" = ${conversationId} AND "userId" IN (${Prisma.join(userIds)})
       ORDER BY "userId"
@@ -418,6 +426,7 @@ export class MessagesService {
       }
       const members = await this.lockMembers(tx, conversationId, [userId, ...recipients]);
       if (members.length !== recipients.length + 1) throw new NotFoundException('Conversation not found');
+      if (!recipients.length) throw new BadRequestException('Conversation has no recipient');
       const blocked = await tx.block.findFirst({ where: messagingBlocks(userId, recipients), select: { id: true } });
       if (blocked) throw new ForbiddenException('Messaging is unavailable');
 
@@ -429,8 +438,12 @@ export class MessagesService {
 
       const alertRecipients: string[] = [];
       for (const member of members) {
-        if (member.userId === userId) continue;
-        const unreadAfter = Math.max(member.lastReadAt?.getTime() ?? 0, member.historyClearedAt?.getTime() ?? 0);
+        if (member.userId === userId || (isGroup && member.groupMuted)) continue;
+        const unreadAfter = Math.max(
+          member.lastReadAt?.getTime() ?? 0,
+          member.historyClearedAt?.getTime() ?? 0,
+          isGroup ? member.groupNotificationsResumedAt?.getTime() ?? 0 : 0,
+        );
         const alreadyUnread = latestMessage && latestMessage.createdAt.getTime() > unreadAfter
           && await tx.message.findFirst({
             where: {
@@ -458,19 +471,13 @@ export class MessagesService {
 
     const quietRecipients = recipients.filter((id) => !alertRecipients.includes(id));
     if (quietRecipients.length) this.messagesGateway.emitMessageChanged(quietRecipients, conversationId);
-    if (alertRecipients.length) {
-      this.emitNotice(alertRecipients, conversationId, message, isGroup);
-      const push = isGroup
-        ? this.notificationsService.sendMessagePush(alertRecipients, conversationId, true)
-        : this.notificationsService.sendMessagePush(alertRecipients, conversationId);
-      void push
-        .catch(() => this.logger.warn('Could not send message push notification'));
-    }
+    if (alertRecipients.length) this.notifyMessageRecipients(alertRecipients, conversationId, message, isGroup);
     return message;
   }
 
-  private emitNotice(peerIds: string[], conversationId: string, message: {
+  private notifyMessageRecipients(peerIds: string[], conversationId: string, message: {
     id: string;
+    senderId: string;
     type: MessageType;
     sender?: {
       username: string | null;
@@ -478,16 +485,19 @@ export class MessagesService {
     } | null;
   }, isGroup: boolean) {
     const sender = message.sender;
-    const senderName = [sender?.profile?.firstName, sender?.profile?.lastName]
-      .map((part) => part?.trim()).filter(Boolean).join(' ') || sender?.username || 'A connection';
+    const senderName = notificationActorName(sender);
     const notice = {
       conversationId,
       messageId: message.id,
+      senderId: message.senderId,
       type: message.type,
-      senderName,
+      senderName: senderName || 'A connection',
       senderAvatarUrl: sender?.profile?.avatarUrl,
     };
     if (isGroup) this.messagesGateway.emitGroupMessage(peerIds, notice);
     else this.messagesGateway.emitMessage(peerIds, notice);
+    // Build lock-screen copy from the activity type without passing message text or captions.
+    void this.notificationsService.sendMessagePush(peerIds, { conversationId, type: message.type, senderName }, isGroup)
+      .catch(() => this.logger.warn('Could not send message push notification'));
   }
 }

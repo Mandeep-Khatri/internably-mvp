@@ -24,6 +24,11 @@ export class ConnectionsController {
     return this.connectionsService.decline(user.sub, requestId);
   }
 
+  @Delete('requests/outgoing/:requestId')
+  withdraw(@CurrentUser() user: { sub: string }, @Param('requestId') requestId: string) {
+    return this.connectionsService.withdraw(user.sub, requestId);
+  }
+
   @Delete(':userId')
   remove(@CurrentUser() user: { sub: string }, @Param('userId') userId: string) {
     return this.connectionsService.remove(user.sub, userId);

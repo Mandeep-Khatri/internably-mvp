@@ -117,7 +117,7 @@ export class PostsService {
         'New like',
         'Someone liked your post.',
         postId,
-        { actorId: userId, pushData: { kind: 'post_like', postId } },
+        { actorId: userId, pushAction: 'Liked your post.', pushData: { kind: 'post_like', postId } },
       );
     }
     return like;
@@ -156,7 +156,7 @@ export class PostsService {
         'New reaction',
         'Someone reacted to your post.',
         postId,
-        { actorId: userId, pushData: { kind: 'post_like', postId } },
+        { actorId: userId, pushAction: 'Reacted to your post.', pushData: { kind: 'post_like', postId } },
       );
     }
     const reactions = await this.prisma.like.findMany({ where: { postId }, ...reactionSelect });
@@ -210,7 +210,7 @@ export class PostsService {
         'New comment',
         'Someone commented on your post.',
         postId,
-        { actorId: userId, pushData: { kind: 'post_comment', postId } },
+        { actorId: userId, pushAction: 'Commented on your post.', pushData: { kind: 'post_comment', postId } },
       );
     }
     return comment;

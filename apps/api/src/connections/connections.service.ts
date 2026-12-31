@@ -22,51 +22,77 @@ export class ConnectionsService {
       },
     });
     if (blocked) throw new ForbiddenException('Unable to connect with this user');
-    const request = await this.prisma.connectionRequest.upsert({
-      where: { fromUserId_toUserId: { fromUserId: userId, toUserId: targetUserId } },
-      update: { status: 'PENDING' },
-      create: { fromUserId: userId, toUserId: targetUserId },
+    const { request, notification } = await this.prisma.$transaction(async (tx) => {
+      const request = await tx.connectionRequest.upsert({
+        where: { fromUserId_toUserId: { fromUserId: userId, toUserId: targetUserId } },
+        update: { status: 'PENDING' },
+        create: { fromUserId: userId, toUserId: targetUserId },
+      });
+      const notification = await this.notificationsService.recordActivity(tx, {
+        userId: targetUserId,
+        type: NotificationType.CONNECTION_REQUEST,
+        title: 'New connection request',
+        body: 'Someone wants to connect with you on Internably.',
+        entityId: request.id,
+        actorId: userId,
+      });
+      return { request, notification };
     });
-    await this.notificationsService.create(
-      targetUserId,
-      NotificationType.CONNECTION_REQUEST,
-      'New connection request',
-      'Someone wants to connect with you on Internably.',
-      request.id,
-      { actorId: userId, pushData: { kind: 'connection_request', requestId: request.id } },
-    );
+    await this.notificationsService.sendActivityPush(notification, {
+      pushAction: 'Sent you a connection request.', pushData: { kind: 'connection_request', requestId: request.id },
+    });
     return request;
   }
 
   async accept(userId: string, requestId: string) {
-    const request = await this.prisma.connectionRequest.findUnique({ where: { id: requestId } });
-    if (!request || request.toUserId !== userId) throw new NotFoundException('Request not found');
-
-    const userAId = request.fromUserId < request.toUserId ? request.fromUserId : request.toUserId;
-    const userBId = request.fromUserId < request.toUserId ? request.toUserId : request.fromUserId;
-
-    await this.prisma.connectionRequest.update({ where: { id: requestId }, data: { status: 'ACCEPTED' } });
-    await this.prisma.connection.upsert({
-      where: { userAId_userBId: { userAId, userBId } },
-      update: {},
-      create: { userAId, userBId },
+    const senderId = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.connectionRequest.updateMany({
+        where: { id: requestId, toUserId: userId, status: 'PENDING' },
+        data: { status: 'ACCEPTED' },
+      });
+      if (!count) throw new NotFoundException('Pending request not found');
+      const request = await tx.connectionRequest.findUniqueOrThrow({
+        where: { id: requestId }, select: { fromUserId: true },
+      });
+      const pair = messagingPair(request.fromUserId, userId);
+      await tx.connection.upsert({
+        where: { userAId_userBId: pair },
+        update: {},
+        create: pair,
+      });
+      return request.fromUserId;
     });
     await this.notificationsService.create(
-      request.fromUserId,
+      senderId,
       NotificationType.CONNECTION_ACCEPTED,
       'Connection request accepted',
       'Your connection request was accepted.',
-      request.id,
-      { actorId: userId, pushData: { kind: 'connection_accepted', requestId: request.id } },
+      requestId,
+      { actorId: userId, pushAction: 'Accepted your connection request.', pushData: { kind: 'connection_accepted', requestId } },
     );
 
     return { success: true };
   }
 
   async decline(userId: string, requestId: string) {
-    const request = await this.prisma.connectionRequest.findUnique({ where: { id: requestId } });
-    if (!request || request.toUserId !== userId) throw new NotFoundException('Request not found');
-    await this.prisma.connectionRequest.update({ where: { id: requestId }, data: { status: 'DECLINED' } });
+    const { count } = await this.prisma.connectionRequest.updateMany({
+      where: { id: requestId, toUserId: userId, status: 'PENDING' },
+      data: { status: 'DECLINED' },
+    });
+    if (!count) throw new NotFoundException('Pending request not found');
+    return { success: true };
+  }
+
+  async withdraw(userId: string, requestId: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.connectionRequest.deleteMany({
+        where: { id: requestId, fromUserId: userId, status: 'PENDING' },
+      });
+      if (!count) throw new NotFoundException('Pending request not found');
+      await tx.notification.deleteMany({
+        where: { entityId: requestId, actorId: userId, type: NotificationType.CONNECTION_REQUEST },
+      });
+    });
     return { success: true };
   }
 

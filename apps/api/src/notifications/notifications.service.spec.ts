@@ -40,12 +40,17 @@ describe('push notifications', () => {
     expect(db.pushDevice.upsert).toHaveBeenCalledTimes(1);
   });
 
-  it('sends a generic lock-screen alert scoped to the recipient and conversation', async () => {
+  it.each<[MessageType, string]>([
+    [MessageType.TEXT, 'Sent you a message.'],
+    [MessageType.PHOTO, 'Sent you a photo.'],
+    [MessageType.GIF, 'Sent you a GIF.'],
+    [MessageType.POST_SHARE, 'Shared a post with you.'],
+  ])('names the sender in a %s alert and sends only routing data', async (type, body) => {
     process.env.PUSH_PROVIDER = 'expo';
     db.pushDevice.findMany.mockResolvedValue([{ token: deviceToken, userId: 'viewer' }]);
     const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
 
-    await service.sendMessagePush(['viewer'], 'thread-1');
+    await service.sendMessagePush(['viewer'], { conversationId: 'thread-1', type, senderName: 'Bryson Hannah' });
 
     expect(db.pushDevice.findMany).toHaveBeenCalledWith({
       where: { userId: { in: ['viewer'] }, session: { is: { revokedAt: null, expiresAt: { gt: expect.any(Date) } } } },
@@ -53,17 +58,63 @@ describe('push notifications', () => {
     });
     const [, options] = fetch.mock.calls[0];
     expect(JSON.parse(options?.body as string)).toEqual([{
-      to: deviceToken, sound: 'default', title: 'Internably', body: 'You have a new message.',
+      to: deviceToken, sound: 'default', title: 'Bryson Hannah', body,
       data: { kind: 'message', conversationId: 'thread-1', recipientId: 'viewer' },
     }]);
   });
 
   it('sends group pushes only to devices that support group chats', async () => {
-    db.pushDevice.findMany.mockResolvedValue([]);
-    await service.sendMessagePush(['viewer'], 'group-1', true);
+    process.env.PUSH_PROVIDER = 'expo';
+    db.pushDevice.findMany.mockResolvedValue([{ token: deviceToken, userId: 'viewer' }]);
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+    await service.sendMessagePush(['viewer'], { conversationId: 'group-1', type: MessageType.PHOTO, senderName: 'Bryson Hannah' }, true);
     expect(db.pushDevice.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ supportsChatGroups: true }),
     }));
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual([{
+      to: deviceToken, sound: 'default', title: 'Bryson Hannah', body: 'Sent a photo in your group chat.',
+      data: { kind: 'message', conversationId: 'group-1', recipientId: 'viewer' },
+    }]);
+  });
+
+  it.each<[NotificationType, string, Record<string, string>]>([
+    [NotificationType.CONNECTION_REQUEST, 'Sent you a connection request.', { kind: 'connection_request', requestId: 'request' }],
+    [NotificationType.CONNECTION_ACCEPTED, 'Accepted your connection request.', { kind: 'connection_accepted', requestId: 'request' }],
+    [NotificationType.POST_LIKE, 'Liked your post.', { kind: 'post_like', postId: 'post' }],
+    [NotificationType.POST_LIKE, 'Reacted to your post.', { kind: 'post_like', postId: 'post' }],
+    [NotificationType.POST_COMMENT, 'Commented on your post.', { kind: 'post_comment', postId: 'post' }],
+  ])('names the actor in a %s push without changing the stored notification', async (type, action, pushData) => {
+    process.env.PUSH_PROVIDER = 'expo';
+    db.pushDevice.findMany.mockResolvedValue([{ token: deviceToken, userId: 'viewer' }]);
+    db.notification.create.mockResolvedValue({
+      id: 'notice', actor: { username: 'bryson', profile: { firstName: ' Bryson ', lastName: 'Hannah' } },
+    });
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+
+    await expect(service.create('viewer', type, 'Existing title', 'Existing body', 'entity', {
+      actorId: 'peer', pushAction: action, pushData,
+    })).resolves.toEqual({ id: 'notice' });
+    expect(db.notification.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: { userId: 'viewer', type, title: 'Existing title', body: 'Existing body', entityId: 'entity', actorId: 'peer' },
+    }));
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual([{
+      to: deviceToken, sound: 'default', title: 'Bryson Hannah', body: action,
+      data: { ...pushData, recipientId: 'viewer' },
+    }]);
+  });
+
+  it('uses a username for a profile without a name and falls back to the original copy if the actor is unavailable', async () => {
+    process.env.PUSH_PROVIDER = 'expo';
+    db.pushDevice.findMany.mockResolvedValue([{ token: deviceToken, userId: 'viewer' }]);
+    db.notification.create.mockResolvedValueOnce({ actor: { username: ' bryson ', profile: null } }).mockResolvedValueOnce({ actor: null });
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ data: [] }) } as Response);
+    const details = { actorId: 'peer', pushAction: 'Liked your post.' };
+    await service.create('viewer', NotificationType.POST_LIKE, 'New like', 'Someone liked your post.', 'post', details);
+    await service.create('viewer', NotificationType.POST_LIKE, 'New like', 'Someone liked your post.', 'post', details);
+    expect(fetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string)[0])).toEqual([
+      expect.objectContaining({ title: 'bryson', body: 'Liked your post.' }),
+      expect.objectContaining({ title: 'New like', body: 'Someone liked your post.' }),
+    ]);
   });
 
   it('reuses the conversation alert for the first message of the next unread batch', async () => {

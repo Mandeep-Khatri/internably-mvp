@@ -59,7 +59,7 @@ describe('MessagesGateway', () => {
   });
 
   it('emits only to the private recipient rooms', () => {
-    const notice = { conversationId: 'thread-1', messageId: 'message-1', senderName: 'A student', type: 'TEXT' as const };
+    const notice = { conversationId: 'thread-1', messageId: 'message-1', senderId: 'alice', senderName: 'A student', type: 'TEXT' as const };
     gateway.emitMessage(['bob'], notice);
     expect(to).toHaveBeenCalledWith(['user:bob']);
     expect(emit).toHaveBeenCalledWith('message:received', notice);

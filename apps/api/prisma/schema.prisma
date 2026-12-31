@@ -53,6 +53,7 @@ enum MessagingRequestStatus {
   PENDING
   ACCEPTED
   DECLINED
+  DEPARTED
 }
 
 enum GroupType {
@@ -101,6 +102,7 @@ model User {
   commentReactions   CommentReaction[]
   messageReactions   MessageReaction[]
   conversations      ConversationMember[]
+  administeredChats  Conversation[] @relation("ChatGroupAdmin")
   sentMessageRequests DirectMessageRequest[] @relation("MessageRequestSender")
   messageRequests     DirectMessageRequest[] @relation("MessageRequestRecipient")
   sentChatInvites     ChatGroupInvitation[] @relation("ChatInviteSender")
@@ -393,11 +395,16 @@ model Conversation {
   createdAt   DateTime             @default(now())
   directKey   String?              @unique
   groupKey    String?              @unique
+  groupAdminId String?
   title       String?
   allowsNonPeerMessages Boolean    @default(false)
   members     ConversationMember[]
   messages    Message[]
   invites     ChatGroupInvitation[]
+  groupPhoto  ChatGroupPhoto?
+  groupAdmin  User?                @relation("ChatGroupAdmin", fields: [groupAdminId], references: [id], onDelete: SetNull)
+
+  @@index([groupAdminId])
 }
 
 model ConversationMember {
@@ -406,12 +413,22 @@ model ConversationMember {
   joinedAt       DateTime @default(now())
   lastReadAt     DateTime?
   historyClearedAt DateTime?
+  groupMuted       Boolean @default(false)
+  groupNotificationsResumedAt DateTime?
 
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([conversationId, userId])
   @@index([userId])
+}
+
+model ChatGroupPhoto {
+  id             String @id @default(cuid())
+  conversationId String @unique
+  mimeType       String
+  data           Bytes
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 }
 
 model DirectMessageRequest {

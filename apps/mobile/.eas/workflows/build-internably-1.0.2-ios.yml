@@ -1,4 +1,4 @@
-name: Build Internably iOS 1.0.2 post-build 24 fixes
+name: Build Internably iOS 1.0.2 swipe-to-reply fix
 on:
   push:
     branches:

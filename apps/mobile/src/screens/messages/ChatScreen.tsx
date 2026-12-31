@@ -3,7 +3,8 @@ import { Feather } from '@expo/vector-icons';
 import { isAxiosError } from 'axios';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewProps, type ViewToken } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { colors, LinkedText, radius, spacing, splitMentionText, type MentionTag } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { gifApiKey } from '@/api/chat-gifs';
@@ -82,6 +83,17 @@ function unavailableReply(replyToId: string | undefined, error: unknown) {
   return Boolean(replyToId && isAxiosError(error) && error.response?.status === 404);
 }
 
+function ChatScrollView({ gesture, ...props }: ScrollViewProps & {
+  gesture: ReturnType<typeof Gesture.Native>;
+  ref?: React.Ref<ScrollView>;
+}) {
+  return (
+    <GestureDetector gesture={gesture}>
+      <ScrollView {...props} />
+    </GestureDetector>
+  );
+}
+
 export default function ChatScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const conversationId = typeof id === 'string' ? id : '';
@@ -129,6 +141,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
   const visible = focused && foreground;
   const { typingUserIds, updateTyping, stopTyping } = useChatTyping(conversationId, visible);
   const list = useRef<FlatList<ChatMessage>>(null);
+  const scrollGesture = useMemo(() => Gesture.Native(), []);
   const composerInput = useRef<TextInput>(null);
   const messageBubbles = useRef(new Map<string, View>());
   const qc = useQueryClient();
@@ -445,6 +458,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           key={conversationId}
           ref={list}
           style={styles.thread}
+          renderScrollComponent={(props) => <ChatScrollView {...props} gesture={scrollGesture} />}
           data={newestFirst}
           inverted
           maintainVisibleContentPosition={ANCHOR}
@@ -508,7 +522,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   )}
                   <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
                     {isGroup && !mine && firstInGroup && <Text style={styles.groupSender}>{name}</Text>}
-                    <SwipeToReply direction={mine ? 'left' : 'right'} onReply={canReply ? () => startReply(item.id) : undefined}>
+                    <SwipeToReply direction={mine ? 'left' : 'right'} scrollGesture={scrollGesture} onReply={canReply ? () => startReply(item.id) : undefined}>
                       <Pressable
                         ref={(bubble) => {
                           if (bubble) messageBubbles.current.set(item.id, bubble);

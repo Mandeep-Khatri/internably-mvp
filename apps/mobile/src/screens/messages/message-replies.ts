@@ -15,17 +15,21 @@ export function replyPreview(message: ReplySource) {
 
 export type ReplySwipeDirection = 'left' | 'right';
 
-export function isReplySwipe(dx: number, dy: number, distance: number, direction: ReplySwipeDirection) {
-  const horizontal = direction === 'right' ? dx : -dx;
-  return horizontal >= distance && horizontal > Math.abs(dy) * 1.4;
+const REPLY_SWIPE_SLOP = 3;
+const HORIZONTAL_RATIO = 1.25;
+export const REPLY_SWIPE_DISTANCE = 18;
+
+export function replySwipeIntent(dx: number, dy: number, direction: ReplySwipeDirection) {
+  'worklet';
+  const inward = direction === 'right' ? dx : -dx;
+  const vertical = Math.abs(dy);
+  if (inward >= REPLY_SWIPE_SLOP && inward > vertical * HORIZONTAL_RATIO) return 'reply';
+  if (vertical >= REPLY_SWIPE_SLOP || inward <= -REPLY_SWIPE_SLOP) return 'fail';
+  return 'pending';
 }
 
-export const REPLY_SWIPE_DISTANCE = 34;
-
-export function completesReplySwipe(
-  initial: { dx: number; dy: number },
-  rest: { dx: number; dy: number },
-  direction: ReplySwipeDirection,
-) {
-  return isReplySwipe(initial.dx + rest.dx, initial.dy + rest.dy, REPLY_SWIPE_DISTANCE, direction);
+export function completesReplySwipe(dx: number, dy: number, direction: ReplySwipeDirection) {
+  'worklet';
+  const inward = direction === 'right' ? dx : -dx;
+  return inward >= REPLY_SWIPE_DISTANCE && inward > Math.abs(dy) * HORIZONTAL_RATIO;
 }

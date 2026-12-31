@@ -2,6 +2,7 @@ import { Stack } from 'expo-router';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Platform, Text, TextInput } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { queryClient } from '@/lib/query-client';
 import { useAuthStore } from '@/store/auth-store';
 import LiveMessages from '@/screens/messages/LiveMessages';
@@ -34,7 +35,11 @@ export default function RootLayout() {
   return (
     <QueryClientProvider client={queryClient}>
       <LiveMessages>
-        <Stack screenOptions={{ headerShown: false }} />
+        <GestureHandlerRootView>
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="messages/[id]" options={{ fullScreenGestureEnabled: false }} />
+          </Stack>
+        </GestureHandlerRootView>
         {Platform.OS === 'ios' && <IosPushNotifications />}
       </LiveMessages>
     </QueryClientProvider>

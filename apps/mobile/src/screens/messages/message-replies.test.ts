@@ -1,22 +1,23 @@
 import { describe, expect, it } from '@jest/globals';
-import { completesReplySwipe, isReplySwipe, replyPreview } from './message-replies';
+import { completesReplySwipe, replyPreview, replySwipeIntent } from './message-replies';
 
 describe('message replies', () => {
-  it('starts reply swipes toward the center and leaves short or vertical drags alone', () => {
-    expect(isReplySwipe(12, 2, 8, 'right')).toBe(true);
-    expect(isReplySwipe(-12, 2, 8, 'left')).toBe(true);
-    expect(isReplySwipe(-12, 2, 8, 'right')).toBe(false);
-    expect(isReplySwipe(12, 2, 8, 'left')).toBe(false);
-    expect(isReplySwipe(12, 12, 8, 'right')).toBe(false);
-    expect(isReplySwipe(-7, 3, 8, 'left')).toBe(false);
+  it('starts tracking the first inward movement and leaves taps and scrolling alone', () => {
+    expect(replySwipeIntent(3, 1, 'right')).toBe('reply');
+    expect(replySwipeIntent(-3, -1, 'left')).toBe('reply');
+    expect(replySwipeIntent(1, 1, 'right')).toBe('pending');
+    expect(replySwipeIntent(-3, 0, 'right')).toBe('fail');
+    expect(replySwipeIntent(3, 0, 'left')).toBe('fail');
+    expect(replySwipeIntent(3, 3, 'right')).toBe('fail');
+    expect(replySwipeIntent(-2, -8, 'left')).toBe('fail');
   });
 
-  it('counts the movement before the responder grant for quick swipes in either direction', () => {
-    expect(completesReplySwipe({ dx: 12, dy: 2 }, { dx: 22, dy: 4 }, 'right')).toBe(true);
-    expect(completesReplySwipe({ dx: -36, dy: 3 }, { dx: 0, dy: 0 }, 'left')).toBe(true);
-    expect(completesReplySwipe({ dx: 12, dy: 2 }, { dx: 20, dy: 3 }, 'right')).toBe(false);
-    expect(completesReplySwipe({ dx: 12, dy: 2 }, { dx: 25, dy: 33 }, 'right')).toBe(false);
-    expect(completesReplySwipe({ dx: 12, dy: 2 }, { dx: -53, dy: 4 }, 'right')).toBe(false);
+  it('accepts a short inward swipe on release and cancels on reversal or vertical movement', () => {
+    expect(completesReplySwipe(18, 4, 'right')).toBe(true);
+    expect(completesReplySwipe(-18, -4, 'left')).toBe(true);
+    expect(completesReplySwipe(17, 0, 'right')).toBe(false);
+    expect(completesReplySwipe(23, 20, 'right')).toBe(false);
+    expect(completesReplySwipe(-23, 0, 'right')).toBe(false);
   });
 
   it('uses text or a compact media label for the quote', () => {

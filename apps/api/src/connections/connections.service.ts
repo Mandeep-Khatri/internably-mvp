@@ -3,6 +3,14 @@ import { NotificationType, type Prisma } from '@prisma/client';
 import { lockMessagingUsers, messagingPair } from '../common/messaging-pair';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { requestReminderDates } from './connection-request-reminders.service';
+
+async function clearRequestReminders(tx: Prisma.TransactionClient, userId: string, requestId: string) {
+  await tx.connectionRequestReminder.deleteMany({ where: { requestId } });
+  await tx.notification.deleteMany({
+    where: { entityId: requestId, userId, type: NotificationType.CONNECTION_REQUEST_REMINDER },
+  });
+}
 
 @Injectable()
 export class ConnectionsService {
@@ -13,20 +21,29 @@ export class ConnectionsService {
 
   async request(userId: string, targetUserId: string) {
     if (userId === targetUserId) throw new BadRequestException('Cannot connect to yourself');
-    const blocked = await this.prisma.block.findFirst({
-      where: {
-        OR: [
-          { blockerId: userId, blockedId: targetUserId },
-          { blockerId: targetUserId, blockedId: userId },
-        ],
-      },
-    });
-    if (blocked) throw new ForbiddenException('Unable to connect with this user');
     const { request, notification } = await this.prisma.$transaction(async (tx) => {
+      const users = await lockMessagingUsers(tx, [userId, targetUserId]);
+      if (users.length !== 2) throw new NotFoundException('User not found');
+      const blocked = await tx.block.findFirst({
+        where: {
+          OR: [
+            { blockerId: userId, blockedId: targetUserId },
+            { blockerId: targetUserId, blockedId: userId },
+          ],
+        },
+        select: { id: true },
+      });
+      if (blocked) throw new ForbiddenException('Unable to connect with this user');
+      const where = { fromUserId_toUserId: { fromUserId: userId, toUserId: targetUserId } };
+      const existing = await tx.connectionRequest.findUnique({ where });
+      if (existing?.status === 'PENDING') return { request: existing, notification: null };
+
+      const createdAt = new Date();
+      const reminders = { create: requestReminderDates(createdAt) };
       const request = await tx.connectionRequest.upsert({
-        where: { fromUserId_toUserId: { fromUserId: userId, toUserId: targetUserId } },
-        update: { status: 'PENDING' },
-        create: { fromUserId: userId, toUserId: targetUserId },
+        where,
+        update: { status: 'PENDING', createdAt, reminders },
+        create: { fromUserId: userId, toUserId: targetUserId, createdAt, reminders },
       });
       const notification = await this.notificationsService.recordActivity(tx, {
         userId: targetUserId,
@@ -38,9 +55,11 @@ export class ConnectionsService {
       });
       return { request, notification };
     });
-    await this.notificationsService.sendActivityPush(notification, {
-      pushAction: 'Sent you a connection request.', pushData: { kind: 'connection_request', requestId: request.id },
-    });
+    if (notification) {
+      await this.notificationsService.sendActivityPush(notification, {
+        pushAction: 'Sent you a connection request.', pushData: { kind: 'connection_request', requestId: request.id },
+      });
+    }
     return request;
   }
 
@@ -60,6 +79,7 @@ export class ConnectionsService {
         update: {},
         create: pair,
       });
+      await clearRequestReminders(tx, userId, requestId);
       return request.fromUserId;
     });
     await this.notificationsService.create(
@@ -75,11 +95,14 @@ export class ConnectionsService {
   }
 
   async decline(userId: string, requestId: string) {
-    const { count } = await this.prisma.connectionRequest.updateMany({
-      where: { id: requestId, toUserId: userId, status: 'PENDING' },
-      data: { status: 'DECLINED' },
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.connectionRequest.updateMany({
+        where: { id: requestId, toUserId: userId, status: 'PENDING' },
+        data: { status: 'DECLINED' },
+      });
+      if (!count) throw new NotFoundException('Pending request not found');
+      await clearRequestReminders(tx, userId, requestId);
     });
-    if (!count) throw new NotFoundException('Pending request not found');
     return { success: true };
   }
 
@@ -90,7 +113,9 @@ export class ConnectionsService {
       });
       if (!count) throw new NotFoundException('Pending request not found');
       await tx.notification.deleteMany({
-        where: { entityId: requestId, actorId: userId, type: NotificationType.CONNECTION_REQUEST },
+        where: { entityId: requestId, actorId: userId, type: {
+          in: [NotificationType.CONNECTION_REQUEST, NotificationType.CONNECTION_REQUEST_REMINDER],
+        } },
       });
     });
     return { success: true };

@@ -7,7 +7,15 @@ export class CreateConversationDto {
   peerId!: string;
 }
 
-export class SendMessageDto {
+class MessageReplyDto {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  replyToId?: string;
+}
+
+export class SendMessageDto extends MessageReplyDto {
   @IsOptional()
   @IsString()
   @MaxLength(4000)
@@ -33,7 +41,7 @@ export class MarkConversationReadDto {
   messageId!: string;
 }
 
-export class SendPhotoMessageDto {
+export class SendPhotoMessageDto extends MessageReplyDto {
   @IsOptional()
   @IsString()
   @MaxLength(4000)
@@ -45,7 +53,7 @@ export class SendPhotoMessageDto {
   imageBase64!: string;
 }
 
-export class SendGifMessageDto {
+export class SendGifMessageDto extends MessageReplyDto {
   @IsString()
   @Matches(/^[A-Za-z0-9]{1,64}$/)
   gifId!: string;

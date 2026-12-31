@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { MessageType, NotificationType, Prisma, type Message, type ReactionKind } from '@prisma/client';
+import { matchMentionTokens, mentionUsernames, mentionUserSelect, readMentionTokens, unblockedUser } from '../common/mentions';
 import { reactionSelect, summarizeReactions } from '../common/reactions';
 import { lockMessagingUsers, messagingBlocks } from '../common/messaging-pair';
 import { PrismaService } from '../prisma/prisma.service';
@@ -24,6 +25,28 @@ const chatUser = {
 } as const;
 const participant = { userId: true, user: chatUser } as const;
 const membershipSummary = { conversationId: true, userId: true, joinedAt: true, lastReadAt: true } as const;
+
+function messageMentionsFor(viewerId: string) {
+  return {
+    where: { user: unblockedUser(viewerId) },
+    select: { offsets: true, user: { select: mentionUserSelect } },
+  } satisfies Prisma.Message$mentionsArgs;
+}
+
+async function groupMentions(tx: Prisma.TransactionClient, content: string, peerIds: string[]) {
+  if (!peerIds.length) return [];
+  const tokens = readMentionTokens(content);
+  if (!tokens.length) return [];
+  const members = await tx.user.findMany({
+    where: { id: { in: peerIds }, username: { in: mentionUsernames(tokens) } },
+    select: mentionUserSelect,
+  });
+  return matchMentionTokens(tokens, members);
+}
+
+function mentionRows(mentions: Awaited<ReturnType<typeof groupMentions>>) {
+  return mentions.map(({ user, offsets }) => ({ userId: user.id, offsets }));
+}
 
 type MessageRecipient = {
   userId: string;
@@ -85,10 +108,11 @@ export class MessagesService {
     return visible.map((conversation) => {
       const latest = latestIncoming.get(conversation.id);
       const ownMembership = conversation.members.find((member) => member.userId === userId);
+      const isGroup = Boolean(conversation.groupKey) || conversation.members.length > 2;
       return {
         id: conversation.id,
         createdAt: conversation.createdAt,
-        kind: conversation.groupKey || conversation.members.length > 2 ? 'GROUP' : 'DIRECT',
+        kind: isGroup ? 'GROUP' : 'DIRECT',
         title: conversation.title,
         ...(conversation.groupKey && { photoId: conversation.groupPhoto?.id ?? null, muted: ownMembership?.groupMuted ?? false }),
         messages: conversation.messages,
@@ -96,8 +120,10 @@ export class MessagesService {
           ({ conversationId, userId, joinedAt, lastReadAt, user })),
         photoMessagesEnabled: true,
         gifMessagesEnabled: true,
+        replyMessagesEnabled: true,
         chatActionsEnabled: true,
         messageActionsEnabled: true,
+        reactionDetailsEnabled: isGroup,
         hasUnread: !!latest
           && (!ownMembership?.historyClearedAt || latest > ownMembership.historyClearedAt)
           && (!ownMembership?.lastReadAt || latest > ownMembership.lastReadAt),
@@ -127,8 +153,10 @@ export class MessagesService {
       })),
       photoMessagesEnabled: true,
       gifMessagesEnabled: true,
+      replyMessagesEnabled: true,
       chatActionsEnabled: true,
       messageActionsEnabled: true,
+      reactionDetailsEnabled: isGroup,
       ...(peer && { peerLastReadAt: peer.lastReadAt }),
     };
   }
@@ -179,6 +207,7 @@ export class MessagesService {
       include: {
         reactions: reactionSelect,
         sender: chatUser,
+        mentions: messageMentionsFor(userId),
         sharedPost: {
           include: {
             author: chatUser,
@@ -215,6 +244,27 @@ export class MessagesService {
     const reactions = await this.prisma.messageReaction.findMany({ where: { messageId }, ...reactionSelect });
     this.messagesGateway.emitMessageChanged([userId, ...peers], conversationId);
     return summarizeReactions(reactions, userId);
+  }
+
+  async groupMessageReactions(userId: string, conversationId: string, messageId: string) {
+    const { historyClearedAt } = await this.requireMembership(userId, conversationId);
+    const message = await this.prisma.message.findFirst({
+      where: {
+        id: messageId,
+        conversationId,
+        senderId: userId,
+        ...(historyClearedAt && { createdAt: { gt: historyClearedAt } }),
+        conversation: { members: { some: { userId, historyClearedAt } } },
+      },
+      select: {
+        conversation: { select: { groupKey: true, _count: { select: { members: true } } } },
+        reactions: { select: { kind: true, user: chatUser } },
+      },
+    });
+    if (!message || (!message.conversation.groupKey && message.conversation._count.members <= 2)) {
+      throw new NotFoundException('Group message not found');
+    }
+    return message.reactions;
   }
 
   async markRead(userId: string, conversationId: string, messageId: string) {
@@ -267,12 +317,37 @@ export class MessagesService {
     if (content.length > 4000) throw new BadRequestException('Message content is too long');
     const where = await this.ownedMessage(userId, conversationId, messageId);
     const peers = await this.messageAccess.messagingPeers(userId, conversationId);
-    const message = await this.prisma.message.update({
-      where: { ...where, type: MessageType.TEXT },
-      data: { content, editedAt: new Date() },
-      select: { id: true, content: true, editedAt: true },
-    }).catch(handleMissingMessage);
-    this.messagesGateway.emitMessageChanged([userId, ...peers], conversationId);
+    const { message, recipients } = await this.prisma.$transaction(async (tx) => {
+      const [group] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "Conversation"
+        WHERE "id" = ${conversationId} AND ("groupKey" IS NOT NULL OR ${peers.length > 1})
+        FOR NO KEY UPDATE
+      `;
+      let recipients = peers;
+      if (group) {
+        const members = await tx.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+        if (!members.some((member) => member.userId === userId)) throw new NotFoundException('Conversation not found');
+        recipients = members.map((member) => member.userId).filter((id) => id !== userId);
+        if (recipients.length && await tx.block.findFirst({ where: messagingBlocks(userId, recipients), select: { id: true } })) {
+          throw new ForbiddenException('Messaging is unavailable');
+        }
+      }
+      const edited = await tx.message.update({
+        where: { ...where, type: MessageType.TEXT },
+        data: { content, editedAt: new Date() },
+        select: { id: true, content: true, editedAt: true },
+      }).catch(handleMissingMessage);
+      if (!group) return { message: edited, recipients };
+      const mentions = await groupMentions(tx, content, recipients);
+      await tx.messageMention.deleteMany({ where: { messageId } });
+      if (mentions.length) {
+        await tx.messageMention.createMany({
+          data: mentionRows(mentions).map((row) => ({ ...row, messageId })),
+        });
+      }
+      return { message: { ...edited, mentions }, recipients };
+    });
+    this.messagesGateway.emitMessageChanged([userId, ...recipients], conversationId);
     return message;
   }
 
@@ -311,45 +386,55 @@ export class MessagesService {
     }
 
     const isPostShare = Boolean(sharedPostId);
-    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
-      data: {
-        conversationId,
-        senderId: userId,
-        createdAt,
-        type: isPostShare ? MessageType.POST_SHARE : MessageType.TEXT,
-        content: content || 'Shared a post',
-        sharedPostId: sharedPostId ?? null,
-      },
-      include: {
-        sender: chatUser,
-        sharedPost: {
-          include: {
-            author: chatUser,
+    return this.sendAndNotify(conversationId, userId, peerIds, dto.replyToId, async (tx, createdAt, groupPeerIds) => {
+      const mentions = isPostShare ? [] : await groupMentions(tx, content, groupPeerIds);
+      return tx.message.create({
+        data: {
+          conversationId,
+          senderId: userId,
+          createdAt,
+          type: isPostShare ? MessageType.POST_SHARE : MessageType.TEXT,
+          content: content || 'Shared a post',
+          sharedPostId: sharedPostId ?? null,
+          ...(dto.replyToId && { replyToId: dto.replyToId }),
+          ...(mentions.length && { mentions: { createMany: { data: mentionRows(mentions) } } }),
+        },
+        include: {
+          sender: chatUser,
+          mentions: messageMentionsFor(userId),
+          sharedPost: {
+            include: { author: chatUser },
           },
         },
-      },
-    }));
+      });
+    });
   }
 
   async sendPhoto(userId: string, conversationId: string, dto: SendPhotoMessageDto) {
     const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
     const photo = decodeChatPhoto(dto.imageBase64);
-    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
-      data: {
-        conversationId,
-        senderId: userId,
-        createdAt,
-        type: MessageType.PHOTO,
-        content: dto.content?.trim() ?? '',
-        photo: { create: photo },
-      },
-      include: { sender: chatUser },
-    }));
+    const content = dto.content?.trim() ?? '';
+    return this.sendAndNotify(conversationId, userId, peerIds, dto.replyToId, async (tx, createdAt, groupPeerIds) => {
+      const mentions = await groupMentions(tx, content, groupPeerIds);
+      return tx.message.create({
+        data: {
+          conversationId,
+          senderId: userId,
+          createdAt,
+          type: MessageType.PHOTO,
+          content,
+          ...(dto.replyToId && { replyToId: dto.replyToId }),
+          photo: { create: photo },
+          ...(mentions.length && { mentions: { createMany: { data: mentionRows(mentions) } } }),
+        },
+        include: { sender: chatUser, mentions: messageMentionsFor(userId) },
+      });
+    });
   }
 
-  async sendGif(userId: string, conversationId: string, gifId: string) {
+  async sendGif(userId: string, conversationId: string, gifId: string, replyToId?: string) {
     const peerIds = await this.messageAccess.messagingPeers(userId, conversationId);
-    return this.sendAndNotify(conversationId, userId, peerIds, (tx, createdAt) => tx.message.create({
+    return this.sendAndNotify(conversationId, userId, peerIds, replyToId, (tx, createdAt) => tx.message.create({
       data: {
         conversationId,
         senderId: userId,
@@ -357,6 +442,7 @@ export class MessagesService {
         type: MessageType.GIF,
         content: 'Sent a GIF',
         gifId,
+        ...(replyToId && { replyToId }),
       },
       include: { sender: chatUser },
     }));
@@ -413,13 +499,15 @@ export class MessagesService {
     conversationId: string,
     userId: string,
     peerIds: string[],
-    save: (tx: Prisma.TransactionClient, createdAt: Date) => Promise<T>,
+    replyToId: string | undefined,
+    save: (tx: Prisma.TransactionClient, createdAt: Date, groupPeerIds: string[]) => Promise<T>,
   ): Promise<T> {
     const { message, alertRecipients, recipients, isGroup } = await this.prisma.$transaction(async (tx) => {
       const conversation = await tx.conversation.findUnique({ where: { id: conversationId }, select: { groupKey: true } });
       const isGroup = Boolean(conversation?.groupKey);
       let recipients = peerIds;
-      if (isGroup) {
+      const usesGroupRoster = isGroup || peerIds.length > 1;
+      if (usesGroupRoster) {
         // Use the same lock as invitation acceptance before taking the member snapshot.
         await tx.$queryRaw`SELECT "id" FROM "Conversation" WHERE "id" = ${conversationId} FOR NO KEY UPDATE`;
         const members = await tx.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
@@ -430,6 +518,18 @@ export class MessagesService {
       if (!recipients.length) throw new BadRequestException('Conversation has no recipient');
       const blocked = await tx.block.findFirst({ where: messagingBlocks(userId, recipients), select: { id: true } });
       if (blocked) throw new ForbiddenException('Messaging is unavailable');
+
+      if (replyToId) {
+        const clearedAt = members.find((member) => member.userId === userId)?.historyClearedAt;
+        // Keep the original from being deleted between validating the reply and saving it.
+        const [original] = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "Message"
+          WHERE "id" = ${replyToId} AND "conversationId" = ${conversationId}
+          ${clearedAt ? Prisma.sql`AND "createdAt" > ${clearedAt}` : Prisma.empty}
+          FOR KEY SHARE
+        `;
+        if (!original) throw new NotFoundException('Original message is unavailable');
+      }
 
       const latestMessage = await tx.message.findFirst({
         where: { conversationId },
@@ -463,7 +563,7 @@ export class MessagesService {
         ...members.map(({ historyClearedAt, lastReadAt }) =>
           Math.max(historyClearedAt?.getTime() ?? 0, lastReadAt?.getTime() ?? 0)),
       );
-      const message = await save(tx, new Date(Math.max(now.getTime(), latest + 1)));
+      const message = await save(tx, new Date(Math.max(now.getTime(), latest + 1)), usesGroupRoster ? recipients : []);
       if (alertRecipients.length) {
         await this.notificationsService.recordMessage(tx, alertRecipients, message);
       }

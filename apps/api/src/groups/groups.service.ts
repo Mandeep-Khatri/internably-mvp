@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { reactionSelect, summarizePostReactions } from '../common/reactions';
+import { postMentionsFor } from '../posts/post-mentions';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateGroupDto } from './dto/groups.dto';
 
@@ -81,6 +82,7 @@ export class GroupsService {
         author: { include: { profile: true } },
         _count: { select: { likes: true, comments: true } },
         likes: reactionSelect,
+        mentions: postMentionsFor(userId),
       },
       orderBy: { createdAt: 'desc' },
     });

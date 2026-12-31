@@ -64,7 +64,7 @@ export class MessagesController {
 
   @Post('conversations/:id/gif-messages')
   sendGif(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Body() dto: SendGifMessageDto) {
-    return this.messagesService.sendGif(user.sub, id, dto.gifId);
+    return this.messagesService.sendGif(user.sub, id, dto.gifId, dto.replyToId);
   }
 
   @Patch('conversations/:id/messages/:messageId')
@@ -90,6 +90,12 @@ export class MessagesController {
     @Body() dto: SetReactionDto,
   ) {
     return this.messagesService.react(user.sub, id, messageId, dto.kind);
+  }
+
+  @Get('conversations/:id/messages/:messageId/reactions')
+  @Header('Cache-Control', 'private, no-store')
+  reactions(@CurrentUser() user: { sub: string }, @Param('id') id: string, @Param('messageId') messageId: string) {
+    return this.messagesService.groupMessageReactions(user.sub, id, messageId);
   }
 
   @Get('conversations/:id/messages/:messageId/photo')

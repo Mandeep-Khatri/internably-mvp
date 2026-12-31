@@ -33,6 +33,8 @@ enum NotificationType {
   POST_COMMENT
   GROUP_UPDATE
   ADMIN_UPDATE
+  POST_MENTION
+  CONNECTION_REQUEST_REMINDER
 }
 
 enum ReactionKind {
@@ -97,10 +99,12 @@ model User {
   connectionsA       Connection[]         @relation("connectionA")
   connectionsB       Connection[]         @relation("connectionB")
   posts              Post[]
+  postMentions       PostMention[]
   comments           Comment[]
   likes              Like[]
   commentReactions   CommentReaction[]
   messageReactions   MessageReaction[]
+  messageMentions    MessageMention[]
   conversations      ConversationMember[]
   administeredChats  Conversation[] @relation("ChatGroupAdmin")
   sentMessageRequests DirectMessageRequest[] @relation("MessageRequestSender")
@@ -310,9 +314,21 @@ model Post {
   likes          Like[]
   sharedMessages Message[]
   reports        Report[]
+  mentions       PostMention[]
 
   @@index([authorId, createdAt])
   @@index([groupId, createdAt])
+}
+
+model PostMention {
+  postId  String
+  userId  String
+  offsets Int[]
+  post    Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user    User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@index([userId])
 }
 
 model Comment {
@@ -359,9 +375,20 @@ model ConnectionRequest {
 
   fromUser    User @relation("sentRequests", fields: [fromUserId], references: [id], onDelete: Cascade)
   toUser      User @relation("receivedRequests", fields: [toUserId], references: [id], onDelete: Cascade)
+  reminders   ConnectionRequestReminder[]
 
   @@unique([fromUserId, toUserId])
   @@index([toUserId, status])
+}
+
+model ConnectionRequestReminder {
+  requestId String
+  hours     Int
+  dueAt     DateTime
+  request   ConnectionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@id([requestId, hours])
+  @@index([dueAt])
 }
 
 model Connection {
@@ -470,6 +497,7 @@ model Message {
   content        String
   sharedPostId   String?
   gifId          String?
+  replyToId      String?
   createdAt      DateTime     @default(now())
   readAt         DateTime?
   editedAt       DateTime?
@@ -477,11 +505,26 @@ model Message {
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
   sharedPost     Post?        @relation(fields: [sharedPostId], references: [id], onDelete: SetNull)
+  replyTo        Message?     @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        Message[]    @relation("MessageReplies")
   photo          MessagePhoto?
   reactions      MessageReaction[]
+  mentions       MessageMention[]
 
   @@index([sharedPostId])
+  @@index([replyToId])
   @@index([conversationId, createdAt])
+}
+
+model MessageMention {
+  messageId String
+  userId    String
+  offsets   Int[]
+  message   Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@index([userId])
 }
 
 model MessageReaction {

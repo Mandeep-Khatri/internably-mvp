@@ -1,4 +1,4 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class CreatePostDto {
   @IsString() content!: string;
@@ -13,4 +13,19 @@ export class UpdatePostDto {
 
 export class CreateCommentDto {
   @IsString() content!: string;
+}
+
+export class ReactionListQuery {
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(128)
+  after?: string;
+}
+
+export class MyPostsQuery extends ReactionListQuery {}
+
+export class MentionStudentsQuery {
+  @IsOptional() @IsString() @MaxLength(64) q?: string;
+  @IsOptional() @IsString() @MaxLength(128) groupId?: string;
 }

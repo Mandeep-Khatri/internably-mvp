@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import React, { useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import { PostCard, colors, spacing, typography } from '@internably/ui/src';
@@ -59,6 +59,7 @@ export default function PostDetailScreen() {
     queryFn: ResourcesApi.usersMe,
   });
   const posts = usePostActions(meQuery.data?.id);
+  const authorId = post?.author?.id;
 
   return (
     <ScreenContainer noPadding>
@@ -81,6 +82,10 @@ export default function PostDetailScreen() {
           comments={post._count?.comments ?? 0}
           onComment={() => setCommentsVisible(true)}
           onShare={() => setShareVisible(true)}
+          onPressAuthor={authorId ? () => {
+            if (authorId === meQuery.data?.id) router.navigate('/(tabs)/profile');
+            else router.push({ pathname: '/profile/[id]', params: { id: authorId } });
+          } : undefined}
           {...posts.actionsFor(post, () => setReportVisible(true))}
         />
       )}

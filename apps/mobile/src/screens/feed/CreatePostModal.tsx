@@ -6,7 +6,7 @@ import React, { useState } from 'react';
 import { Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
-import { PostPhotoError, uploadPostImage } from '@/api/post-images';
+import { PhotoUploadError, uploadPhoto } from '@/api/photo-upload';
 import { ResourcesApi } from '@/api/resources';
 import { type EditablePost, syncPostViews } from './post-cache';
 
@@ -41,10 +41,10 @@ export default function CreatePostModal({ visible, onClose, author, editPost }: 
       if (photo && !imageUrl) {
         setUploading(true);
         try {
-          imageUrl = await uploadPostImage(photo);
+          imageUrl = await uploadPhoto(photo, 'post');
           setUploadedUrl(imageUrl);
         } catch (error) {
-          setMessage(error instanceof PostPhotoError ? error.message : 'Couldn’t upload the photo. Try again or choose a different photo.');
+          setMessage(error instanceof PhotoUploadError ? error.message : 'Couldn’t upload the photo. Try again or choose a different photo.');
           throw error;
         } finally {
           setUploading(false);

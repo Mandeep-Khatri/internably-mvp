@@ -65,7 +65,7 @@ export function MessagesTabIcon({ focused, unread }: { focused: boolean; unread?
   );
 }
 
-export function NetworkTabIcon({ focused }: { focused: boolean }) {
+export function NetworkTabIcon({ focused, pendingRequests }: { focused: boolean; pendingRequests?: boolean }) {
   return (
     <IconContainer focused={focused}>
       <Ionicons
@@ -73,6 +73,7 @@ export function NetworkTabIcon({ focused }: { focused: boolean }) {
         size={ICON_SIZE}
         color={focused ? '#FFFFFF' : INACTIVE_GRAY}
       />
+      {pendingRequests && <View style={styles.notificationDot} accessible={false} />}
     </IconContainer>
   );
 }
@@ -102,8 +103,10 @@ export const TabBar = React.memo(function TabBar({
       {visibleRoutes.map((route) => {
         const focused = activeRouteKey === route.key;
         const options = descriptors[route.key]?.options;
-        const unread = route.name === 'messages' && typeof options?.tabBarBadge === 'number' && options.tabBarBadge > 0
+        const badgeCount = typeof options?.tabBarBadge === 'number' && options.tabBarBadge > 0
           ? options.tabBarBadge as number : undefined;
+        const unread = route.name === 'messages' ? badgeCount : undefined;
+        const pendingRequests = route.name === 'grow' ? badgeCount : undefined;
 
         const tabBarLabel = options?.tabBarLabel;
         const label =
@@ -128,14 +131,16 @@ export const TabBar = React.memo(function TabBar({
           <Pressable
             key={route.key} onPress={onPress} style={styles.item}
             accessibilityRole="tab" accessibilityState={{ selected: focused }}
-            accessibilityLabel={unread ? `${label}, ${unread} unread chat${unread === 1 ? '' : 's'}` : label}
+            accessibilityLabel={unread
+              ? `${label}, ${unread} unread chat${unread === 1 ? '' : 's'}`
+              : pendingRequests ? `${label}, ${pendingRequests} pending connection request${pendingRequests === 1 ? '' : 's'}` : label}
           >
             {route.name === 'home' ? (
               <HomeTabIcon focused={focused} />
             ) : route.name === 'messages' ? (
               <MessagesTabIcon focused={focused} unread={unread} />
             ) : route.name === 'grow' ? (
-              <NetworkTabIcon focused={focused} />
+              <NetworkTabIcon focused={focused} pendingRequests={!!pendingRequests} />
             ) : route.name === 'profile' ? (
               <ProfileTabIcon focused={focused} />
             ) : null}
@@ -179,8 +184,13 @@ const styles = StyleSheet.create({
   badge: {
     position: 'absolute', top: -4, right: -6,
     minWidth: 18, height: 18, paddingHorizontal: 3, borderRadius: 9,
-    borderWidth: 1, borderColor: colors.background, backgroundColor: '#C33035',
+    borderWidth: 1, borderColor: colors.background, backgroundColor: colors.notification,
     alignItems: 'center', justifyContent: 'center',
+  },
+  notificationDot: {
+    position: 'absolute', top: -2, right: -3,
+    width: 11, height: 11, borderRadius: 6,
+    borderWidth: 1, borderColor: colors.background, backgroundColor: colors.notification,
   },
   badgeText: { color: colors.surface, fontSize: 10, lineHeight: 12, fontWeight: '700', includeFontPadding: false },
   label: {

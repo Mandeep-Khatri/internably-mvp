@@ -12,3 +12,10 @@ jobs:
     params:
       platform: ios
       profile: production
+  submit_ios:
+    name: Upload iOS 1.0.2 to TestFlight
+    needs: [build_ios]
+    type: submit
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
+      profile: production

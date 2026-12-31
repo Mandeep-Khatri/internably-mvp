@@ -5,6 +5,7 @@ import { api } from './client';
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const MAX_CAMERA_PHOTO_EDGE = 1600;
+const MAX_GROUP_PHOTO_EDGE = 512;
 
 export type ChatPhotoDraft = { uri: string; base64: string };
 type ChatPhotoResponse = { mimeType: 'image/jpeg' | 'image/png'; width: number; height: number; base64: string };
@@ -34,11 +35,27 @@ export async function takeChatPhoto(): Promise<ChatPhotoDraft | undefined> {
   if (result.canceled) return;
   const asset = result.assets[0];
   if (!asset?.uri) throw new Error('Couldn’t read that photo. Try taking it again.');
+  return resizePhoto(asset, MAX_CAMERA_PHOTO_EDGE);
+}
 
+export async function chooseGroupPhoto(): Promise<ChatPhotoDraft | undefined> {
+  const result = await ImagePicker.launchImageLibraryAsync({
+    mediaTypes: ['images'],
+    allowsEditing: true,
+    aspect: [1, 1],
+    preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+  }).catch(() => { throw new Error('Couldn’t open the photo library. Check photo access and try again.'); });
+  if (result.canceled) return;
+  const asset = result.assets[0];
+  if (!asset?.uri) throw new Error('Couldn’t read that photo. Choose another one.');
+  return resizePhoto(asset, MAX_GROUP_PHOTO_EDGE);
+}
+
+async function resizePhoto(asset: ImagePicker.ImagePickerAsset, maxEdge: number) {
   const context = ImageManipulator.manipulate(asset.uri);
   try {
-    if (Math.max(asset.width, asset.height) > MAX_CAMERA_PHOTO_EDGE) {
-      context.resize(asset.width >= asset.height ? { width: MAX_CAMERA_PHOTO_EDGE } : { height: MAX_CAMERA_PHOTO_EDGE });
+    if (Math.max(asset.width, asset.height) > maxEdge) {
+      context.resize(asset.width >= asset.height ? { width: maxEdge } : { height: maxEdge });
     }
     const image = await context.renderAsync();
     const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.75, base64: true })
@@ -80,7 +97,7 @@ export function chatPhotoSendError(error: unknown) {
   if (status === 413) return 'That photo is too large. Choose a photo under 2 MB.';
   if (status === 400) return 'This photo couldn’t be sent. Try a smaller JPEG or PNG.';
   if (status === 401) return 'Sign back in before sending a photo.';
-  if (status === 403) return 'You can only send photos to accepted connections.';
+  if (status === 403) return 'You can’t send photos in this conversation.';
   if (status === 404) return 'Photo messages are unavailable in this chat.';
   return 'Photo wasn’t sent. Your preview is still here; try again.';
 }

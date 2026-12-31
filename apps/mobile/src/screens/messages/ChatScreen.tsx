@@ -1,25 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import { isAxiosError } from 'axios';
 import { router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
-import { Avatar, colors, LinkedText, radius, spacing, splitLinkedText } from '@internably/ui/src';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Image, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewToken } from 'react-native';
+import { colors, LinkedText, radius, spacing, splitLinkedText } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { gifApiKey } from '@/api/chat-gifs';
 import { chatPhotoSendError, chooseChatPhoto, sendChatPhoto, takeChatPhoto, type ChatPhotoDraft } from '@/api/chat-photos';
 import { ResourcesApi } from '@/api/resources';
 import ReportModal from '../shared/ReportModal';
 import ScreenContainer from '../shared/ScreenContainer';
+import ProfileAvatarLink from '../shared/ProfileAvatarLink';
 import { ReactionCounts, ReactionPopup, setReaction, type ReactionKind, type ReactionPickerAnchor, type ReactionSummary } from '../shared/Reactions';
 import { useLiveMessages } from './LiveMessages';
 import { useChatTyping } from './useChatTyping';
 import ChatPhotoBubble from './ChatPhotoBubble';
+import ChatGroupAvatar from './ChatGroupAvatar';
 import ChatGifPicker from './ChatGifPicker';
 import { ChatGifBubble } from './ChatGifMedia';
 import MessageActionsModal from './MessageActionsModal';
 import MessageReadStatus from './MessageReadStatus';
 import { clearChatCaches } from './chat-history';
 import { newestVisibleIncoming, outgoingReceipt, senderId } from './chat-read-receipts';
+import { discardGroup, groupChatName } from './messaging-display';
 
 type ChatUser = {
   id?: string;
@@ -56,22 +60,6 @@ function displayName(user?: ChatUser | null) {
   const first = user?.profile?.firstName?.trim() ?? '';
   const last = user?.profile?.lastName?.trim() ?? '';
   return [first, last].filter(Boolean).join(' ') || user?.username?.trim();
-}
-
-function ChatProfileAvatar({ userId, name, uri, size }: { userId?: string; name: string; uri?: string | null; size: number }) {
-  const avatar = <Avatar name={name} uri={uri} size={size} />;
-  if (!userId) return avatar;
-
-  return (
-    <Pressable
-      accessibilityRole="link"
-      accessibilityLabel={`Open ${name}’s profile`}
-      hitSlop={7}
-      onPress={() => router.push({ pathname: '/profile/[id]', params: { id: userId } })}
-    >
-      {avatar}
-    </Pressable>
-  );
 }
 
 function readDate(value?: string) {
@@ -243,25 +231,40 @@ function ChatThread({ conversationId }: { conversationId: string }) {
     }
   }, [canMarkRead, conversationId, markRead, viewedAt, viewedId]);
   const summary = conversation.data ?? conversations.data?.find((item) => item.id === conversationId);
-  const peer = meId
+  const isGroup = summary?.kind === 'GROUP';
+  const lostGroupAccess = isGroup && isAxiosError(conversation.error) && conversation.error.response?.status === 404;
+  useEffect(() => {
+    if (!focused || !lostGroupAccess) return;
+    Keyboard.dismiss();
+    router.dismissTo('/(tabs)/messages');
+    void discardGroup(qc, conversationId);
+  }, [conversationId, focused, lostGroupAccess, qc]);
+  const waitingForGroup = isGroup && (summary.members?.length ?? 0) < 2;
+  const peer = meId && !isGroup
     ? summary?.members
         ?.find(({ user }) => user?.id && user.id !== meId)?.user
       ?? newestFirst.find((message) => senderId(message) && senderId(message) !== meId)?.sender
     : undefined;
   const peerId = peer?.id;
   const peerName = displayName(peer);
+  const title = isGroup ? groupChatName(summary, meId) : peerName || 'Conversation';
   const loading = !!conversationId && (me.isPending || query.isPending);
   const unavailable = !conversationId || me.isError || query.isError;
   const trimmed = content.trim();
-  const composerReady = Boolean(conversationId && meId && query.data && !deleteMutation.isPending);
+  const composerReady = Boolean(conversationId && meId && query.data && !deleteMutation.isPending && !waitingForGroup && !lostGroupAccess);
   const supportsPhotos = summary?.photoMessagesEnabled === true;
   const supportsGifs = Boolean(gifApiKey && summary?.gifMessagesEnabled);
+  useEffect(() => {
+    if (!composerReady || !supportsGifs) setGifPickerOpen(false);
+  }, [composerReady, supportsGifs]);
   const supportsMessageActions = summary?.messageActionsEnabled === true;
-  const canDelete = summary?.chatActionsEnabled === true && !deleteMutation.isPending && !sendMutation.isPending && !pickingPhoto;
+  const sending = sendMutation.isPending || sendGif.isPending;
+  const canDelete = summary?.chatActionsEnabled === true && !deleteMutation.isPending && !sending && !pickingPhoto;
   const showOptions = summary?.chatActionsEnabled === true || Boolean(peerId);
-  const canSend = composerReady && Boolean(trimmed || photo) && !pickingPhoto && !sendMutation.isPending;
-  const canPickPhoto = supportsPhotos && composerReady && !pickingPhoto && !sendMutation.isPending;
-  const canPickGif = supportsGifs && composerReady && !pickingPhoto && !sendMutation.isPending;
+  const mediaReady = composerReady && !pickingPhoto && !sending;
+  const canSend = mediaReady && (photo ? supportsPhotos : !!trimmed);
+  const canPickPhoto = supportsPhotos && mediaReady;
+  const canPickGif = supportsGifs && mediaReady;
   const sendError = sendMutation.isError
     ? (sendMutation.variables?.attachment ? chatPhotoSendError(sendMutation.error) : 'Message wasn’t sent. Try again.')
     : '';
@@ -327,10 +330,28 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         <Pressable style={styles.back} onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Go back" hitSlop={6}>
           <Feather name="arrow-left" color={colors.text} size={22} />
         </Pressable>
-        {!!(peerId || peerName) && (
-          <ChatProfileAvatar userId={peerId} name={peerName || 'Member'} uri={peer?.profile?.avatarUrl} size={34} />
+        {isGroup ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${title}, group info`}
+            style={styles.groupHeader}
+            onPress={() => {
+              Keyboard.dismiss();
+              router.push({ pathname: '/messages/group-info/[id]', params: { id: conversationId } });
+            }}
+          >
+            <ChatGroupAvatar id={conversationId} viewerId={meId} photoId={summary.photoId} size={34} />
+            <Text numberOfLines={1} style={styles.headerTitle}>{title}</Text>
+            <Feather name="chevron-right" size={17} color={colors.muted} />
+          </Pressable>
+        ) : (
+          <>
+            {!!(peerId || peerName) && (
+              <ProfileAvatarLink userId={peerId} name={peerName || 'Member'} uri={peer?.profile?.avatarUrl} size={34} />
+            )}
+            <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{title}</Text>
+          </>
         )}
-        <Text accessibilityRole="header" numberOfLines={1} style={styles.headerTitle}>{peerName || 'Conversation'}</Text>
         {showOptions && (
           <Pressable
             accessibilityRole="button"
@@ -345,7 +366,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         )}
       </View>
 
-      {meId && newestFirst.length > 0 ? (
+      {meId && !lostGroupAccess && newestFirst.length > 0 ? (
         <FlatList
           key={conversationId}
           ref={list}
@@ -358,6 +379,7 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
+          alwaysBounceVertical
           renderItem={({ item, index }) => {
             const authorId = senderId(item);
             const mine = Boolean(meId && authorId === meId);
@@ -398,11 +420,12 @@ function ChatThread({ conversationId }: { conversationId: string }) {
                   {!mine && (
                     <View style={styles.avatarSlot}>
                       {firstInGroup && (
-                        <ChatProfileAvatar userId={authorId} name={name} uri={item.sender?.profile?.avatarUrl} size={AVATAR_SIZE} />
+                        <ProfileAvatarLink userId={authorId} name={name} uri={item.sender?.profile?.avatarUrl} size={AVATAR_SIZE} />
                       )}
                     </View>
                   )}
                   <View style={[styles.messageCol, mine ? styles.outgoingCol : styles.incomingCol]}>
+                    {isGroup && !mine && firstInGroup && <Text style={styles.groupSender}>{name}</Text>}
                     <Pressable
                       ref={(bubble) => {
                         if (bubble) messageBubbles.current.set(item.id, bubble);
@@ -474,11 +497,18 @@ function ChatThread({ conversationId }: { conversationId: string }) {
           }}
         />
       ) : (
-        <View style={styles.empty}>
+        <ScrollView
+          style={styles.thread}
+          contentContainerStyle={styles.empty}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          alwaysBounceVertical
+        >
           {loading ? <ActivityIndicator color={colors.primary} /> : (
             <>
               <Feather name="message-circle" size={24} color={colors.muted} />
-              <Text style={styles.emptyText}>{unavailable ? 'Couldn’t load this conversation.' : 'Say hello to start the conversation.'}</Text>
+              <Text style={styles.emptyText}>{unavailable ? 'Couldn’t load this conversation.'
+                : waitingForGroup ? 'Waiting for someone to join the group.' : 'Say hello to start the conversation.'}</Text>
               {unavailable && !!conversationId && (
                 <Pressable accessibilityRole="button" onPress={() => { void me.refetch(); void query.refetch(); }} hitSlop={8}>
                   <Text style={styles.retry}>Try again</Text>
@@ -486,13 +516,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
               )}
             </>
           )}
-        </View>
+        </ScrollView>
       )}
 
       <View style={styles.footer}>
         {isPeerTyping && (
           <Text accessibilityLiveRegion="polite" style={styles.typing} numberOfLines={1}>
-            {peerName ? peerName + ' is typing…' : 'Typing…'}
+            {isGroup ? 'Someone is typing…' : peerName ? peerName + ' is typing…' : 'Typing…'}
           </Text>
         )}
         {!!(pickerError || sendError) && <Text accessibilityLiveRegion="polite" style={styles.sendError}>{pickerError || sendError}</Text>}
@@ -613,8 +643,13 @@ function ChatThread({ conversationId }: { conversationId: string }) {
         </>
       )}
       <ReportModal visible={reportTarget !== null} target={reportTarget} onClose={() => setReportTarget(null)} />
-      {gifPickerOpen && (
-        <ChatGifPicker sending={sendGif.isPending} sendFailed={sendGif.isError} onSend={sendGif.mutate} onClose={() => setGifPickerOpen(false)} />
+      {gifPickerOpen && composerReady && supportsGifs && (
+        <ChatGifPicker
+          sending={sendGif.isPending}
+          sendFailed={sendGif.isError}
+          onSend={(id) => { if (canPickGif) sendGif.mutate(id); }}
+          onClose={() => setGifPickerOpen(false)}
+        />
       )}
       {reactionPicker && reactionMessage && (
         <ReactionPopup
@@ -658,6 +693,7 @@ const styles = StyleSheet.create({
   },
   back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { flex: 1, color: colors.text, fontSize: 17, lineHeight: 23, fontWeight: '700' },
+  groupHeader: { flex: 1, minWidth: 0, minHeight: 44, flexDirection: 'row', gap: spacing.sm, alignItems: 'center' },
   headerAboveOptions: { zIndex: 3, elevation: 3 },
   optionsBackdrop: { ...StyleSheet.absoluteFill, zIndex: 2, elevation: 2 },
   optionsMenu: {
@@ -670,7 +706,7 @@ const styles = StyleSheet.create({
   deleteLabel: { color: DESTRUCTIVE },
   disabledLabel: { color: colors.muted },
   thread: { flex: 1, backgroundColor: colors.card },
-  listContent: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  listContent: { flexGrow: 1, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
   dayRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginTop: spacing.sm, marginBottom: spacing.md },
   divider: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
   day: { color: colors.muted, fontSize: 12, fontWeight: '600' },
@@ -681,6 +717,7 @@ const styles = StyleSheet.create({
   messageCol: { maxWidth: '80%', minWidth: 0, flexShrink: 1 },
   incomingCol: { alignItems: 'flex-start' },
   outgoingCol: { alignItems: 'flex-end' },
+  groupSender: { color: colors.muted, fontSize: 12, marginStart: spacing.xs, marginBottom: spacing.xs },
   bubble: { maxWidth: '100%', borderRadius: 17, paddingHorizontal: 13, paddingVertical: 9 },
   incomingBubble: { backgroundColor: '#F0EDE5', borderTopLeftRadius: 6 },
   outgoingBubble: { backgroundColor: '#DDEFD8', borderTopRightRadius: 6 },
@@ -696,7 +733,7 @@ const styles = StyleSheet.create({
   sharedPostLabel: { color: colors.primary, fontSize: 12, lineHeight: 17, fontWeight: '600' },
   sharedPostAuthor: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '700', marginTop: 2 },
   sharedPostContent: { color: colors.muted, fontSize: 13, lineHeight: 18, marginTop: 3 },
-  empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.md, gap: spacing.xs, backgroundColor: colors.card },
+  empty: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: spacing.md, gap: spacing.xs },
   emptyText: { color: colors.muted, fontSize: 14, textAlign: 'center' },
   retry: { color: colors.primary, fontSize: 14, fontWeight: '600', marginTop: spacing.sm },
   footer: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, backgroundColor: colors.card },

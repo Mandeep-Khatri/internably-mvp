@@ -3,7 +3,7 @@ import { router } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Keyboard, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { Avatar, colors, spacing } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, incomingConnectionRequestsKey } from '@/api/resources';
 import { profileDisplayName } from '@/lib/profile-fields';
 
 type Connection = { userAId: string; userBId: string };
@@ -42,7 +42,7 @@ export default function PeerSearchResults({ term, topPadding = spacing.md, pullT
     queryFn: ResourcesApi.outgoingConnectionRequests,
   });
   const incoming = useQuery<IncomingRequest[]>({
-    queryKey: ['connection-requests', 'incoming'],
+    queryKey: incomingConnectionRequestsKey,
     queryFn: ResourcesApi.incomingConnectionRequests,
   });
 
@@ -52,8 +52,8 @@ export default function PeerSearchResults({ term, topPadding = spacing.md, pullT
       ? ResourcesApi.acceptConnectionRequest(requestId)
       : ResourcesApi.requestConnection(peerId),
     onSuccess: async (_, { requestId }) => {
-      const changed = [['users-search'], ['suggestions'], ['connection-requests', 'outgoing']];
-      if (requestId) changed.push(['connections'], ['connection-requests', 'incoming']);
+      const changed: (readonly string[])[] = [['users-search'], ['suggestions'], ['connection-requests', 'outgoing']];
+      if (requestId) changed.push(['connections'], incomingConnectionRequestsKey);
       await Promise.all(changed.map((queryKey) => qc.invalidateQueries({ queryKey })));
     },
     onError: (_, { requestId }) => Alert.alert(

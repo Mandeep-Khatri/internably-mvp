@@ -7,7 +7,7 @@ import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View }
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
 import { ResourcesApi } from '@/api/resources';
-import { inAppNotificationDestination } from '@/lib/in-app-notification-route';
+import { inAppNotificationDestination, notificationActorProfile } from '@/lib/in-app-notification-route';
 import ScreenContainer from '../shared/ScreenContainer';
 
 type NotificationItem = {
@@ -113,13 +113,15 @@ export default function NotificationsScreen() {
           const { name, avatarUrl, icon, title, action, preview } = describeNotification(item);
           const date = timestamp(item.createdAt);
           const destination = inAppNotificationDestination(item);
+          const profile = notificationActorProfile(item.actorId);
+          const avatar = name ? <Avatar name={name} uri={avatarUrl} size={42} /> : (
+            <View style={styles.iconWrap}>
+              <Feather name={icon} color={colors.primary} size={19} />
+            </View>
+          );
           const rowContent = (
             <>
-              {name ? <Avatar name={name} uri={avatarUrl} size={42} /> : (
-                <View style={styles.iconWrap}>
-                  <Feather name={icon} color={colors.primary} size={19} />
-                </View>
-              )}
+              {!profile && avatar}
               <View style={styles.copy}>
                 <Text style={styles.activity} numberOfLines={2}>
                   {action
@@ -137,16 +139,34 @@ export default function NotificationsScreen() {
             </>
           );
 
-          return item.isRead && !destination ? <View style={styles.row}>{rowContent}</View> : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={[!item.isRead && 'Unread', title, preview, date].filter(Boolean).join(', ')}
-              accessibilityHint={destination ? 'Opens the related activity' : 'Marks this notification as read'}
-              onPress={() => void openNotification(item, destination)}
-              style={({ pressed }) => [styles.row, !item.isRead && styles.unreadRow, pressed && styles.pressedRow]}
-            >
-              {rowContent}
-            </Pressable>
+          const activityStyle = [styles.activityArea, !profile && styles.activityWithAvatar];
+          return (
+            <View style={[styles.row, !item.isRead && styles.unreadRow]}>
+              {profile && (
+                <Pressable
+                  accessibilityRole="link"
+                  accessibilityLabel={name ? `Open ${name}’s profile` : 'Open profile'}
+                  onPress={() => {
+                    latestTap.current += 1;
+                    router.push(profile);
+                  }}
+                  style={({ pressed }) => [styles.avatarArea, pressed && styles.pressedRow]}
+                >
+                  {avatar}
+                </Pressable>
+              )}
+              {item.isRead && !destination ? <View style={activityStyle}>{rowContent}</View> : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={[!item.isRead && 'Unread', title, preview, date].filter(Boolean).join(', ')}
+                  accessibilityHint={destination ? 'Opens the related activity' : 'Marks this notification as read'}
+                  onPress={() => void openNotification(item, destination)}
+                  style={({ pressed }) => [...activityStyle, pressed && styles.pressedRow]}
+                >
+                  {rowContent}
+                </Pressable>
+              )}
+            </View>
           );
         }}
         ListEmptyComponent={
@@ -177,18 +197,25 @@ const styles = StyleSheet.create({
   list: { paddingBottom: spacing.lg },
   row: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing.sm,
     backgroundColor: colors.card,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
     borderRadius: radius.md,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 12,
     marginBottom: spacing.sm,
   },
   unreadRow: { backgroundColor: '#ECF3E7', borderColor: '#DAE5D4' },
   pressedRow: { opacity: 0.75 },
+  avatarArea: { paddingHorizontal: spacing.sm, paddingVertical: 12 },
+  activityArea: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    paddingRight: spacing.sm,
+    paddingVertical: 12,
+  },
+  activityWithAvatar: { paddingLeft: spacing.sm },
   iconWrap: {
     width: 42,
     height: 42,

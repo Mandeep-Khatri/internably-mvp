@@ -4,7 +4,7 @@ import { router, usePathname, useRootNavigationState } from 'expo-router';
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { registerIosPushDevice } from '@/api/push-notifications';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, incomingConnectionRequestsKey } from '@/api/resources';
 import { notificationDestination } from '@/lib/push-notification-route';
 import { useAuthStore } from '@/store/auth-store';
 
@@ -46,8 +46,11 @@ export default function IosPushNotifications() {
       if (state === 'active') sync();
     });
     const tokenListener = Notifications.addPushTokenListener(sync);
-    const notificationListener = Notifications.addNotificationReceivedListener(() => {
+    const notificationListener = Notifications.addNotificationReceivedListener((notification) => {
       void qc.invalidateQueries({ queryKey: ['notifications'] });
+      if (notification.request.content.data?.kind === 'connection_request') {
+        void qc.invalidateQueries({ queryKey: incomingConnectionRequestsKey });
+      }
     });
     return () => {
       appState.remove();

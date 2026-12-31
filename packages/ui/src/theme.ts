@@ -7,6 +7,7 @@ export const colors = {
   muted: '#6F6B62',
   card: '#FBF9F4',
   dark: '#000000',
+  notification: '#C33035',
 };
 
 export const spacing = {

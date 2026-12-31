@@ -1,9 +1,11 @@
 import { Feather } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { router } from 'expo-router';
 import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -22,6 +24,7 @@ import {
 } from '../shared/Reactions';
 
 export type CommentAuthor = {
+  id?: string | null;
   username?: string | null;
   profile?: {
     firstName?: string | null;
@@ -99,6 +102,8 @@ function CommentReaction({
 
 export default function CommentsSheet({ postId, author, onClose }: Props) {
   const [draft, setDraft] = useState('');
+  const [visible, setVisible] = useState(true);
+  const pendingProfile = useRef<string | null>(null);
   const [reactionPicker, setReactionPicker] = useState<CommentReactionPicker>();
   const reactionRoot = useRef<View>(null);
   const listRef = useRef<FlatList<PostComment>>(null);
@@ -154,8 +159,36 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
     setReactionPicker(undefined);
   }
 
+  function closeSheet() {
+    if (!pendingProfile.current) onClose();
+  }
+
+  function finishOpeningProfile() {
+    const id = pendingProfile.current;
+    if (!id) return;
+    pendingProfile.current = null;
+    onClose();
+    if (id === author?.id) router.navigate('/(tabs)/profile');
+    else router.push({ pathname: '/profile/[id]', params: { id } });
+  }
+
+  function openCommenterProfile(id: string) {
+    if (pendingProfile.current) return;
+    pendingProfile.current = id;
+    Keyboard.dismiss();
+    // Wait for the native iOS modal to dismiss before opening the profile.
+    if (Platform.OS === 'ios') setVisible(false);
+    else finishOpeningProfile();
+  }
+
   return (
-    <Modal animationType="slide" transparent visible onRequestClose={reactionComment ? closeReactionPicker : onClose}>
+    <Modal
+      animationType="slide"
+      transparent
+      visible={visible}
+      onDismiss={finishOpeningProfile}
+      onRequestClose={reactionComment ? closeReactionPicker : closeSheet}
+    >
       <SafeAreaProvider>
         <View ref={reactionRoot} collapsable={false} style={styles.reactionRoot} onLayout={closeReactionPicker}>
           <KeyboardAvoidingView
@@ -165,12 +198,12 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
             importantForAccessibility={reactionComment ? 'no-hide-descendants' : 'auto'}
           >
             <SafeAreaView style={styles.frame} edges={['top', 'left', 'right']}>
-              <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
-              <SafeAreaView style={styles.sheet} edges={['bottom']} accessibilityViewIsModal onAccessibilityEscape={onClose}>
+              <Pressable style={StyleSheet.absoluteFill} onPress={closeSheet} accessible={false} />
+              <SafeAreaView style={styles.sheet} edges={['bottom']} accessibilityViewIsModal onAccessibilityEscape={closeSheet}>
                 <View style={styles.handle} />
                 <View style={styles.header}>
                   <Text accessibilityRole="header" style={styles.title}>Comments</Text>
-                  <Pressable accessibilityRole="button" accessibilityLabel="Close comments" onPress={onClose} style={styles.close}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Close comments" onPress={closeSheet} style={styles.close}>
                     <Feather name="x" size={22} color={colors.text} />
                   </Pressable>
                 </View>
@@ -192,10 +225,22 @@ export default function CommentsSheet({ postId, author, onClose }: Props) {
                   renderItem={({ item }) => {
                     const name = authorName(item.author);
                     const profile = item.author?.profile;
+                    const commenterId = item.author?.id;
                     const date = commentDate(item.createdAt);
+                    const avatar = <Avatar name={name} uri={profile?.avatarUrl} size={36} />;
                     return (
                       <View style={styles.comment}>
-                        <Avatar name={name} uri={profile?.avatarUrl} size={36} />
+                        {commenterId ? (
+                          <Pressable
+                            accessibilityRole="link"
+                            accessibilityLabel={`Open ${name}’s profile`}
+                            hitSlop={4}
+                            style={styles.commentAvatar}
+                            onPress={() => openCommenterProfile(commenterId)}
+                          >
+                            {avatar}
+                          </Pressable>
+                        ) : avatar}
                         <View style={styles.commentCopy}>
                           <View style={styles.commentMeta}>
                             <Text style={styles.author}>{name}</Text>
@@ -313,6 +358,7 @@ const styles = StyleSheet.create({
   list: { flex: 1 },
   listContent: { flexGrow: 1, paddingVertical: spacing.xs },
   comment: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },
+  commentAvatar: { alignSelf: 'flex-start' },
   commentCopy: { flex: 1, minWidth: 0 },
   commentMeta: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: spacing.sm },
   author: { ...typography.secondary, color: colors.text, fontWeight: '700', flexShrink: 1 },

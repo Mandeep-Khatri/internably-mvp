@@ -226,7 +226,7 @@ export default function UserProfileScreen() {
               }}
               style={styles.menuItem}
             >
-              <Text style={styles.menuText}>Remove peers</Text>
+              <Text style={styles.menuText}>Remove peer</Text>
             </Pressable>
             <Pressable
               onPress={() => {

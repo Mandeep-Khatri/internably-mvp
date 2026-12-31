@@ -39,6 +39,7 @@ const apiUrl =
 
 export const api = axios.create({
   baseURL: apiUrl,
+  headers: { 'X-Internably-Chat-Groups': '1' },
   timeout: 10_000,
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@jest/globals';
-import { inAppNotificationDestination } from './in-app-notification-route';
+import { inAppNotificationDestination, notificationActorProfile } from './in-app-notification-route';
 
 describe('in-app notification destinations', () => {
   it('opens the post and displays comments for comment notifications', () => {
@@ -24,5 +24,13 @@ describe('in-app notification destinations', () => {
       .toEqual({ href: { pathname: '/profile/[id]', params: { id: 'peer-1' } } });
     expect(inAppNotificationDestination({ type: 'CONNECTION_ACCEPTED', entityId: 'legacy-request' }))
       .toEqual({ href: '/(tabs)/grow' });
+  });
+
+  it('opens the actor’s profile from the avatar independently of the activity destination', () => {
+    const message = { type: 'MESSAGE', entityId: 'thread-1', actorId: 'peer-1' };
+    expect(notificationActorProfile(message.actorId)).toEqual({ pathname: '/profile/[id]', params: { id: 'peer-1' } });
+    expect(inAppNotificationDestination(message)).toEqual({ href: { pathname: '/messages/[id]', params: { id: 'thread-1' } } });
+    expect(notificationActorProfile(null)).toBeUndefined();
+    expect(notificationActorProfile('../profile/settings')).toBeUndefined();
   });
 });

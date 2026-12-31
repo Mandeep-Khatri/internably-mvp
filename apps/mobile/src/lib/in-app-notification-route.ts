@@ -10,6 +10,10 @@ function isId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
+export function notificationActorProfile(actorId: NotificationTarget['actorId']): Href | undefined {
+  if (isId(actorId)) return { pathname: '/profile/[id]', params: { id: actorId } };
+}
+
 export function inAppNotificationDestination({ type, entityId, actorId }: NotificationTarget): {
   href: Href;
   postId?: string;
@@ -31,9 +35,7 @@ export function inAppNotificationDestination({ type, entityId, actorId }: Notifi
     case 'CONNECTION_REQUEST':
       return { href: { pathname: '/(tabs)/grow', params: { section: 'requests' } } };
     case 'CONNECTION_ACCEPTED':
-      return {
-        href: isId(actorId) ? { pathname: '/profile/[id]', params: { id: actorId } } : '/(tabs)/grow',
-      };
+      return { href: notificationActorProfile(actorId) ?? '/(tabs)/grow' };
     case 'GROUP_UPDATE':
       if (isId(entityId)) return { href: { pathname: '/groups/[id]', params: { id: entityId } } };
   }

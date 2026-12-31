@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { router, useLocalSearchParams } from 'expo-router';
-import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { isAxiosError } from 'axios';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from 'react-native';
 import { Avatar, ConnectionCard, colors, spacing, typography } from '@internably/ui/src';
-import { ResourcesApi } from '@/api/resources';
+import { ResourcesApi, incomingConnectionRequestsKey } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
 import PeerSearchField from '../shared/PeerSearchField';
 import PeerSearchResults from '../shared/PeerSearchResults';
@@ -44,10 +45,15 @@ type ConnectionRequest = {
   toUser?: SuggestedUser;
 };
 
+type RequestSection = {
+  direction: 'incoming' | 'outgoing';
+  title: string;
+};
+
 function userName(user: SuggestedUser) {
   const first = user.profile?.firstName?.trim() ?? '';
   const last = user.profile?.lastName?.trim() ?? '';
-  return `${first} ${last}`.trim() || 'Internably Member';
+  return `${first} ${last}`.trim() || user.username?.trim() || 'Internably Member';
 }
 
 function userHeadline(user: SuggestedUser) {
@@ -59,16 +65,16 @@ function userHeadline(user: SuggestedUser) {
 
 export default function GrowScreen() {
   const { section } = useLocalSearchParams<{ section?: string }>();
-  const [tab, setTab] = useState<'grow' | 'catchup'>('grow');
+  const [tab, setTab] = useState<'grow' | 'requests'>('grow');
   const [query, setQuery] = useState('');
-  const [refreshing, setRefreshing] = useState({ grow: false, catchup: false });
+  const [refreshing, setRefreshing] = useState({ grow: false, requests: false });
   const qc = useQueryClient();
   const trimmedQuery = query.trim();
   const searching = trimmedQuery.length > 0;
 
   useEffect(() => {
     if (section === 'requests') {
-      setTab('catchup');
+      setTab('requests');
       setQuery('');
       router.setParams({ section: '' });
     }
@@ -101,9 +107,18 @@ export default function GrowScreen() {
   });
 
   const incomingQuery = useQuery<ConnectionRequest[]>({
-    queryKey: ['connection-requests', 'incoming'],
+    queryKey: incomingConnectionRequestsKey,
     queryFn: ResourcesApi.incomingConnectionRequests,
   });
+
+  const refreshIncoming = incomingQuery.refetch;
+  const refreshOutgoing = outgoingQuery.refetch;
+  useFocusEffect(useCallback(() => {
+    if (tab === 'requests') {
+      void refreshIncoming({ cancelRefetch: false });
+      void refreshOutgoing({ cancelRefetch: false });
+    }
+  }, [tab, refreshIncoming, refreshOutgoing]));
 
   const connectMutation = useMutation({
     mutationFn: ResourcesApi.requestConnection,
@@ -141,20 +156,44 @@ export default function GrowScreen() {
         ? ResourcesApi.acceptConnectionRequest(requestId)
         : ResourcesApi.declineConnectionRequest(requestId),
     onMutate: async ({ requestId }) => {
-      await qc.cancelQueries({ queryKey: ['connection-requests', 'incoming'] });
-      const previous = qc.getQueryData<ConnectionRequest[]>(['connection-requests', 'incoming']);
-      qc.setQueryData<ConnectionRequest[]>(['connection-requests', 'incoming'], (current = []) =>
+      await qc.cancelQueries({ queryKey: incomingConnectionRequestsKey });
+      const previous = qc.getQueryData<ConnectionRequest[]>(incomingConnectionRequestsKey);
+      qc.setQueryData<ConnectionRequest[]>(incomingConnectionRequestsKey, (current = []) =>
         current.filter((request) => request.id !== requestId),
       );
       return { previous };
     },
     onError: (_error, _variables, context) => {
-      qc.setQueryData(['connection-requests', 'incoming'], context?.previous ?? []);
+      qc.setQueryData(incomingConnectionRequestsKey, context?.previous ?? []);
       Alert.alert('Unable to update request', 'Please check your network and try again.');
     },
     onSettled: async () => {
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['connection-requests', 'incoming'] }),
+        qc.invalidateQueries({ queryKey: incomingConnectionRequestsKey }),
+        qc.invalidateQueries({ queryKey: ['connections'] }),
+        qc.invalidateQueries({ queryKey: ['suggestions'] }),
+        qc.invalidateQueries({ queryKey: ['users-search'] }),
+      ]);
+    },
+  });
+
+  const withdrawMutation = useMutation({
+    mutationFn: ResourcesApi.withdrawConnectionRequest,
+    onSuccess: async (_result, requestId) => {
+      const key = ['connection-requests', 'outgoing'];
+      await qc.cancelQueries({ queryKey: key });
+      qc.setQueryData<ConnectionRequest[]>(key, (current) => current?.filter((request) => request.id !== requestId));
+    },
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.data?.message === 'Pending request not found') {
+        Alert.alert('Request no longer pending', 'Your requests will refresh.');
+      } else {
+        Alert.alert('Couldn’t withdraw the request', 'Please try again.');
+      }
+    },
+    onSettled: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['connection-requests', 'outgoing'] }),
         qc.invalidateQueries({ queryKey: ['connections'] }),
         qc.invalidateQueries({ queryKey: ['suggestions'] }),
         qc.invalidateQueries({ queryKey: ['users-search'] }),
@@ -164,6 +203,7 @@ export default function GrowScreen() {
 
   const outgoing = outgoingQuery.data ?? [];
   const incoming = incomingQuery.data ?? [];
+  const pendingCount = incoming.length;
   const outgoingUserIds = useMemo(() => new Set(outgoing.map((request) => request.toUserId)), [outgoing]);
   const incomingByUserId = useMemo(
     () => new Map<string, ConnectionRequest>(
@@ -180,19 +220,9 @@ export default function GrowScreen() {
     }
     return ids;
   }, [connectionsQuery.data, meId]);
-  const suggestions = useMemo(() => {
-    const users = [...(suggestionsQuery.data ?? [])];
-    const ids = new Set(users.map((user) => user.id));
-    for (const request of outgoing) {
-      if (request.toUser && !ids.has(request.toUser.id)) {
-        users.push(request.toUser);
-        ids.add(request.toUser.id);
-      }
-    }
-    return users;
-  }, [suggestionsQuery.data, outgoing]);
-  // Grow also includes cached outgoing requests; filter after combining the sources.
-  const visibleUsers = meId ? suggestions.filter((user) => user.id !== meId) : [];
+  const visibleUsers = meId
+    ? (suggestionsQuery.data ?? []).filter(({ id }) => id !== meId && !outgoingUserIds.has(id))
+    : [];
 
   async function refreshNetwork() {
     if (refreshing[tab]) return;
@@ -200,7 +230,7 @@ export default function GrowScreen() {
     try {
       const queries = tab === 'grow'
         ? [meQuery, connectionsQuery, outgoingQuery, incomingQuery, suggestionsQuery]
-        : [incomingQuery, groupsQuery];
+        : [incomingQuery, outgoingQuery, groupsQuery];
       await Promise.all(queries.map(({ refetch }) => refetch({ cancelRefetch: false })));
     } finally {
       setRefreshing((current) => ({ ...current, [tab]: false }));
@@ -225,11 +255,21 @@ export default function GrowScreen() {
 
       {!searching && (
         <View style={styles.segmented}>
-          <Pressable onPress={() => setTab('grow')} style={[styles.segmentItem, tab === 'grow' && styles.segmentItemActive]}>
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'grow' }}
+            onPress={() => setTab('grow')} style={[styles.segmentItem, tab === 'grow' && styles.segmentItemActive]}>
             <Text style={[styles.segmentText, tab === 'grow' && styles.segmentTextActive]}>Grow</Text>
           </Pressable>
-          <Pressable onPress={() => setTab('catchup')} style={[styles.segmentItem, tab === 'catchup' && styles.segmentItemActive]}>
-            <Text style={[styles.segmentText, tab === 'catchup' && styles.segmentTextActive]}>Check in</Text>
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === 'requests' }}
+            accessibilityLabel={pendingCount ? `Requests, ${pendingCount} pending connection request${pendingCount === 1 ? '' : 's'}` : 'Requests'}
+            onPress={() => setTab('requests')} style={[styles.segmentItem, tab === 'requests' && styles.segmentItemActive]}>
+            <View style={styles.requestsTabLabel}>
+              <Text style={[styles.segmentText, tab === 'requests' && styles.segmentTextActive]}>Requests</Text>
+              {pendingCount > 0 && (
+                <View style={styles.requestsTabBadge} accessible={false}>
+                  <Text style={styles.requestsTabBadgeText}>{pendingCount}</Text>
+                </View>
+              )}
+            </View>
           </Pressable>
         </View>
       )}
@@ -248,23 +288,20 @@ export default function GrowScreen() {
           refreshControl={refreshControl}
           renderItem={({ item }) => {
             const connected = connectedUserIds.has(item.id);
-            const requested = outgoingUserIds.has(item.id);
             const incomingRequest = incomingByUserId.get(item.id);
             const sending = connectMutation.isPending && connectMutation.variables === item.id;
             const accepting =
               respondMutation.isPending && respondMutation.variables?.requestId === incomingRequest?.id;
-            const connectDisabled = !meId || item.id === meId || connected || requested || sending || accepting;
+            const connectDisabled = !meId || item.id === meId || connected || sending || accepting;
             const connectLabel = connected
               ? 'Connected'
-              : requested
-                ? 'Requested'
-                : accepting
-                  ? 'Accepting…'
-                  : incomingRequest
-                    ? 'Accept'
-                    : sending
-                      ? 'Sending…'
-                      : 'Connect';
+              : accepting
+                ? 'Accepting…'
+                : incomingRequest
+                  ? 'Accept'
+                  : sending
+                    ? 'Sending…'
+                    : 'Connect';
 
             return (
               <View style={styles.cardCol}>
@@ -283,7 +320,7 @@ export default function GrowScreen() {
                   }}
                   connectLabel={connectLabel}
                   connectDisabled={connectDisabled}
-                  connectVariant={connected || requested ? 'success' : 'default'}
+                  connectVariant={connected ? 'success' : 'default'}
                   onPress={() => router.push(`/profile/${item.id}`)}
                 />
               </View>
@@ -303,51 +340,100 @@ export default function GrowScreen() {
           }
         />
       ) : (
-        <FlatList
-          key="checkin-list"
-          data={incomingQuery.data ?? []}
+        <SectionList<ConnectionRequest, RequestSection>
+          key="requests-list"
+          sections={[
+            { key: 'received', direction: 'incoming', title: 'Received', data: incoming },
+            { key: 'sent', direction: 'outgoing', title: 'Sent', data: outgoing },
+          ]}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.groupContent}
+          contentContainerStyle={styles.requestsContent}
           alwaysBounceVertical
+          stickySectionHeadersEnabled={false}
           refreshControl={refreshControl}
-          renderItem={({ item }) => {
-            const responding = respondMutation.isPending && respondMutation.variables?.requestId === item.id;
+          ListHeaderComponent={<Text accessibilityRole="header" style={styles.sectionTitle}>Connection requests</Text>}
+          renderSectionHeader={({ section }) => (
+            <Text accessibilityRole="header" style={styles.requestSectionTitle}>{section.title}</Text>
+          )}
+          renderSectionFooter={({ section }) => {
+            if (section.data.length) return <View style={styles.requestSectionGap} />;
+            const received = section.direction === 'incoming';
+            const requests = received ? incomingQuery : outgoingQuery;
+            if (requests.isPending) return <ActivityIndicator color={colors.primary} style={styles.requestSectionGap} />;
+            if (requests.isError) {
+              return (
+                <Pressable accessibilityRole="button" onPress={() => { void requests.refetch(); }}>
+                  <Text style={[styles.emptyText, styles.retryText]}>Couldn’t load {received ? 'received' : 'sent'} requests. Try again.</Text>
+                </Pressable>
+              );
+            }
             return (
-            <View style={styles.requestCard}>
-              <Pressable style={styles.requestPerson} onPress={() => router.push(`/profile/${item.fromUserId}`)}>
-                <Avatar name={userName(item.fromUser ?? { id: item.fromUserId })} uri={item.fromUser?.profile?.avatarUrl} size={58} />
-                <View style={styles.requestCopy}>
-                  <Text numberOfLines={1} style={styles.requestName}>{userName(item.fromUser ?? { id: item.fromUserId })}</Text>
-                  <Text numberOfLines={2} style={styles.requestHeadline}>{userHeadline(item.fromUser ?? { id: item.fromUserId })}</Text>
-                </View>
-              </Pressable>
-              <View style={styles.requestActions}>
-                <Pressable
-                  disabled={responding}
-                  onPress={() => respondMutation.mutate({ requestId: item.id, action: 'accept' })}
-                  style={[styles.acceptBtn, responding && styles.disabledBtn]}
-                >
-                  <Text style={styles.acceptText}>Accept</Text>
-                </Pressable>
-                <Pressable
-                  disabled={responding}
-                  onPress={() => respondMutation.mutate({ requestId: item.id, action: 'decline' })}
-                  style={[styles.denyBtn, responding && styles.disabledBtn]}
-                >
-                  <Text style={styles.denyText}>Deny</Text>
-                </Pressable>
-              </View>
-            </View>
+              <Text style={styles.emptyText}>
+                {received ? 'No new connection requests.' : 'No pending requests you’ve sent.'}
+              </Text>
             );
           }}
-          ListHeaderComponent={<Text style={styles.sectionTitle}>Connection requests</Text>}
-          ListEmptyComponent={incomingQuery.isLoading
-            ? <ActivityIndicator color={colors.primary} />
-            : <Text style={styles.emptyText}>No new connection requests.</Text>}
-          ListFooterComponent={
+          renderItem={({ item, section }) => {
+            const received = section.direction === 'incoming';
+            const personId = received ? item.fromUserId : item.toUserId;
+            const person = (received ? item.fromUser : item.toUser) ?? { id: personId };
+            const name = userName(person);
+            const responding = respondMutation.isPending && respondMutation.variables?.requestId === item.id;
+            const withdrawing = withdrawMutation.isPending && withdrawMutation.variables === item.id;
+            const stillSending = item.id.startsWith('pending-');
+            return (
+              <View style={styles.requestCard}>
+                <View style={styles.requestRow}>
+                  <Pressable accessibilityRole="link" accessibilityLabel={`Open ${name}’s profile`}
+                    style={styles.requestPerson} onPress={() => router.push({ pathname: '/profile/[id]', params: { id: personId } })}>
+                    <Avatar name={name} uri={person.profile?.avatarUrl} size={received ? 58 : 44} />
+                    <View style={styles.requestCopy}>
+                      <Text numberOfLines={1} style={styles.requestName}>{name}</Text>
+                      <Text numberOfLines={2} style={styles.requestHeadline}>{userHeadline(person)}</Text>
+                    </View>
+                  </Pressable>
+                  {!received && (
+                    stillSending ? <Text style={styles.requestedText}>Sending…</Text> : (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Withdraw request to ${name}`}
+                        accessibilityState={{ busy: withdrawing, disabled: withdrawMutation.isPending }}
+                        disabled={withdrawMutation.isPending}
+                        onPress={() => withdrawMutation.mutate(item.id)}
+                        style={[styles.withdrawBtn, withdrawMutation.isPending && styles.disabledBtn]}
+                      >
+                        <Text style={styles.requestedText}>{withdrawing ? 'Withdrawing…' : 'Withdraw'}</Text>
+                      </Pressable>
+                    )
+                  )}
+                </View>
+                {received && (
+                  <View style={styles.requestActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={responding}
+                      onPress={() => respondMutation.mutate({ requestId: item.id, action: 'accept' })}
+                      style={[styles.acceptBtn, responding && styles.disabledBtn]}
+                    >
+                      <Text style={styles.acceptText}>Accept</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={responding}
+                      onPress={() => respondMutation.mutate({ requestId: item.id, action: 'decline' })}
+                      style={[styles.denyBtn, responding && styles.disabledBtn]}
+                    >
+                      <Text style={styles.denyText}>Deny</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            );
+          }}
+          ListFooterComponent={groupsQuery.data?.length ? (
             <View style={styles.communitiesSection}>
               <Text style={styles.sectionTitle}>Communities to catch up with</Text>
-              {(groupsQuery.data ?? []).map((group) => (
+              {groupsQuery.data.map((group) => (
                 <Pressable key={group.id} style={styles.groupCard} onPress={() => router.push(`/groups/${group.id}`)}>
                   <Text style={styles.groupName}>{group.name}</Text>
                   <Text style={styles.groupMeta}>{group.type ?? 'Group'} · {group._count?.members ?? 0} members</Text>
@@ -355,7 +441,7 @@ export default function GrowScreen() {
                 </Pressable>
               ))}
             </View>
-          }
+          ) : null}
         />
       )}
     </ScreenContainer>
@@ -416,6 +502,12 @@ const styles = StyleSheet.create({
   segmentTextActive: {
     color: colors.primary,
   },
+  requestsTabLabel: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  requestsTabBadge: {
+    minWidth: 18, minHeight: 18, paddingHorizontal: 5, borderRadius: 999,
+    backgroundColor: colors.notification, alignItems: 'center', justifyContent: 'center',
+  },
+  requestsTabBadgeText: { color: colors.surface, fontSize: 11, fontWeight: '700' },
   sectionTitle: {
     color: '#151515',
     ...typography.sectionHeader,
@@ -432,10 +524,17 @@ const styles = StyleSheet.create({
   cardCol: {
     flex: 1,
   },
-  groupContent: {
+  requestsContent: {
     padding: spacing.md,
     paddingBottom: 110,
   },
+  requestSectionTitle: {
+    ...typography.subtitle,
+    color: colors.text,
+    fontWeight: '600',
+    marginBottom: spacing.sm,
+  },
+  requestSectionGap: { marginBottom: spacing.md },
   requestCard: {
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
@@ -444,13 +543,21 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginBottom: spacing.sm,
   },
+  requestRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   requestPerson: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
   },
   requestCopy: {
     flex: 1,
+    minWidth: 0,
   },
   requestName: {
     color: colors.text,
@@ -461,6 +568,17 @@ const styles = StyleSheet.create({
     color: '#6B655F',
     ...typography.secondary,
     marginTop: 2,
+  },
+  requestedText: {
+    ...typography.secondary,
+    color: colors.primary,
+    fontWeight: '600',
+  },
+  withdrawBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: spacing.xs,
   },
   requestActions: {
     flexDirection: 'row',
@@ -500,6 +618,7 @@ const styles = StyleSheet.create({
     ...typography.body,
     marginBottom: spacing.lg,
   },
+  retryText: { color: colors.primary },
   communitiesSection: {
     marginTop: spacing.lg,
   },

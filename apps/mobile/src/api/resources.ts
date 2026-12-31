@@ -1,22 +1,34 @@
 import { api } from './client';
 
+export const incomingConnectionRequestsKey = ['connection-requests', 'incoming'] as const;
+
+type ConversationUser = {
+  id: string;
+  username?: string | null;
+  profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
+};
+
 export type ConversationSummary = {
   id: string;
+  createdAt?: string;
   updatedAt?: string;
+  kind?: 'DIRECT' | 'GROUP';
+  title?: string | null;
+  photoId?: string | null;
+  muted?: boolean;
   hasUnread?: boolean;
   photoMessagesEnabled?: boolean;
   gifMessagesEnabled?: boolean;
   chatActionsEnabled?: boolean;
   messageActionsEnabled?: boolean;
   peerLastReadAt?: string | null;
-  members?: Array<{
-    user?: {
-      id: string;
-      username?: string | null;
-      profile?: { firstName?: string | null; lastName?: string | null; avatarUrl?: string | null } | null;
-    };
+  members?: Array<{ user?: ConversationUser }>;
+  messages?: Array<{
+    content?: string | null;
+    createdAt?: string;
+    type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF';
+    sender?: ConversationUser | null;
   }>;
-  messages?: Array<{ content?: string | null; createdAt?: string; type?: 'TEXT' | 'POST_SHARE' | 'PHOTO' | 'GIF' }>;
 };
 
 export type ProfilePeer = {
@@ -32,6 +44,29 @@ export type ProfilePeer = {
     company?: { name?: string | null } | null;
   } | null;
 };
+
+export type MessageRecipient = ProfilePeer & { isPeer: boolean };
+
+export type ChatGroupInfo = {
+  id: string;
+  title: string | null;
+  photoId?: string | null;
+  muted?: boolean;
+  adminId: string | null;
+  canManage: boolean;
+  members: ProfilePeer[];
+  invitations: ProfilePeer[];
+  availableSlots: number;
+};
+
+export type DirectComposeResult =
+  | { status: 'CHAT'; conversationId: string }
+  | { status: 'REQUEST_REQUIRED' | 'REQUEST_SENT' | 'REQUEST_RECEIVED' | 'UNAVAILABLE' };
+
+export type MessageRequest = { id: string; createdAt: string; sender: ProfilePeer } & (
+  | { kind: 'DIRECT'; content: string }
+  | { kind: 'GROUP'; title: string | null }
+);
 
 export type CompanyLogoResource = {
   imageUrl: string;
@@ -52,6 +87,8 @@ export const ResourcesApi = {
     (await api.post(`/connections/accept/${requestId}`)).data,
   declineConnectionRequest: async (requestId: string) =>
     (await api.post(`/connections/decline/${requestId}`)).data,
+  withdrawConnectionRequest: async (requestId: string) =>
+    (await api.delete(`/connections/requests/outgoing/${encodeURIComponent(requestId)}`)).data,
   removeConnection: async (userId: string) => (await api.delete(`/connections/${userId}`)).data,
   blockUser: async (userId: string, reason: string) =>
     (await api.post(`/connections/block/${userId}`, { reason })).data,
@@ -59,6 +96,47 @@ export const ResourcesApi = {
   unblockUser: async (userId: string) => (await api.delete(`/connections/block/${userId}`)).data,
   notifications: async () => (await api.get('/notifications')).data,
   conversations: async () => (await api.get<ConversationSummary[]>('/conversations')).data,
+  messageRecipients: async (q: string, signal?: AbortSignal, groupId?: string) => (
+    await api.get<MessageRecipient[]>('/messaging/recipients', { params: { q, groupId }, signal })
+  ).data,
+  messageRequests: async () => (await api.get<MessageRequest[]>('/messaging/requests')).data,
+  composeDirect: async (peerId: string, content?: string) => (
+    await api.post<DirectComposeResult>('/messaging/direct', { peerId, content })
+  ).data,
+  createChatGroup: async (recipientIds: string[], title: string) => (
+    await api.post<{ conversationId: string }>('/messaging/groups', { recipientIds, title })
+  ).data,
+  chatGroupInfo: async (id: string, signal?: AbortSignal) => (
+    await api.get<ChatGroupInfo>(`/messaging/groups/${encodeURIComponent(id)}`, { signal })
+  ).data,
+  updateChatGroup: async (id: string, body: { title?: string; imageBase64?: string | null }) => (
+    await api.patch<Pick<ChatGroupInfo, 'title' | 'photoId'>>(`/messaging/groups/${encodeURIComponent(id)}`, body, { timeout: 30_000 })
+  ).data,
+  chatGroupPhoto: async (id: string, photoId: string, signal: AbortSignal) => {
+    const { data } = await api.get<{ mimeType: string; base64: string }>(
+      `/messaging/groups/${encodeURIComponent(id)}/photos/${encodeURIComponent(photoId)}`, { signal },
+    );
+    if (data.mimeType !== 'image/jpeg' && data.mimeType !== 'image/png') throw new Error('Invalid group photo');
+    return `data:${data.mimeType};base64,${data.base64}`;
+  },
+  setChatGroupMuted: async (id: string, muted: boolean) => (
+    await api.patch<{ muted: boolean }>(`/messaging/groups/${encodeURIComponent(id)}/notifications`, { muted })
+  ).data,
+  addGroupMembers: async (id: string, recipientIds: string[]) => (
+    await api.post(`/messaging/groups/${encodeURIComponent(id)}/members`, { recipientIds })
+  ).data,
+  removeGroupMember: async (id: string, memberId: string) => (
+    await api.delete(`/messaging/groups/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`)
+  ).data,
+  leaveChatGroup: async (id: string) => (
+    await api.post(`/messaging/groups/${encodeURIComponent(id)}/leave`)
+  ).data,
+  respondToMessageRequest: async (request: MessageRequest, action: 'accept' | 'decline' | 'block') => (
+    await api.post<{ conversationId?: string }>(
+      `/messaging/${request.kind === 'DIRECT' ? 'requests' : 'group-invites'}/${encodeURIComponent(request.id)}/respond`,
+      { action },
+    )
+  ).data,
   conversation: async (conversationId: string, signal?: AbortSignal) =>
     (await api.get<ConversationSummary>(`/conversations/${encodeURIComponent(conversationId)}`, { signal })).data,
   deleteChat: async (conversationId: string) =>

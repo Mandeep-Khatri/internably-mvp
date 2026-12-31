@@ -1,10 +1,12 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import { Redirect } from 'expo-router';
 import React, { useState } from 'react';
-import { Image, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
+import { ActivityIndicator, Image, Keyboard, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View, type TextInputProps } from 'react-native';
 import { colors, radius, spacing } from '@internably/ui/src';
 import { api } from '@/api/client';
+import { PhotoUploadError, uploadPhoto } from '@/api/photo-upload';
 import { promptIosPushPermissionAfterSetup } from '@/api/push-notifications';
 import {
   GRADUATION_YEAR_ERROR, REQUIRED_PROFILE_FIELDS, REQUIRED_PROFILE_LABELS, missingRequiredProfileFields,
@@ -50,6 +52,9 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const [openToInternship, setOpenToInternship] = useState(profile.openToInternship ?? true);
   const [attemptedSave, setAttemptedSave] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [photo, setPhoto] = useState<{ asset: ImagePicker.ImagePickerAsset; uploadedUrl?: string }>();
+  const [pickingPhoto, setPickingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const missingFields = missingRequiredProfileFields(requiredFields);
   const filledFields = REQUIRED_PROFILE_FIELDS.length - missingFields.length;
@@ -60,9 +65,22 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
   const mutation = useMutation({
     mutationFn: async () => {
       setError(null);
+      setPhotoError(null);
       const year = parseGraduationYear(graduationYear);
       if (year === undefined) throw new Error(GRADUATION_YEAR_ERROR);
 
+      let avatarUrl = photo?.uploadedUrl;
+      if (photo && !avatarUrl) {
+        const { asset } = photo;
+        avatarUrl = await uploadPhoto(asset, 'avatar').catch((cause: unknown) => {
+          if (cause instanceof PhotoUploadError) throw cause;
+          throw new PhotoUploadError('Couldn’t upload the profile photo. Try again or remove the selected photo.');
+        });
+        setPhoto((current) => current?.asset === asset ? { asset, uploadedUrl: avatarUrl } : current);
+      }
+      if (!useAuthStore.getState().accessToken || queryClient.getQueryData<ProfileSetupAccount>(PROFILE_SETUP_QUERY_KEY)?.id !== account.id) {
+        throw new Error('Sign back in to finish setting up your profile.');
+      }
       const { data } = await api.patch<ProfileSetupAccount | null>('/users/me', {
         firstName: requiredFields.firstName.trim(),
         lastName: requiredFields.lastName.trim(),
@@ -75,6 +93,7 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
         bio: bioEdited ? bio.trim() : undefined,
         graduationYear: year ?? undefined,
         internshipCompany: internshipCompany.trim() || undefined,
+        avatarUrl,
         completeSetup: true,
         openToNetwork,
         openToInternship,
@@ -98,16 +117,54 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
       }
     },
     onError: (e: unknown) => {
+      if (e instanceof PhotoUploadError) {
+        setError(e.message);
+        return;
+      }
       const err = e as { response?: { data?: { message?: string | string[] } }; message?: string };
       const msg = err.response?.data?.message ?? err.message;
       setError(Array.isArray(msg) ? msg.join(', ') : msg ?? 'Unable to save profile.');
     },
   });
 
+  const busy = mutation.isPending || pickingPhoto;
+  const photoUri = photo?.asset.uri ?? profile.avatarUrl;
+  const photoLabel = photoUri ? 'Change profile photo' : 'Add profile photo';
+
+  async function pickProfilePhoto() {
+    if (busy) return;
+    Keyboard.dismiss();
+    setPickingPhoto(true);
+    setPhotoError(null);
+    try {
+      const selection = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      });
+      if (selection.canceled) return;
+      const asset = selection.assets[0];
+      if (!asset?.uri) {
+        setPhotoError('Couldn’t read that photo. Choose another one.');
+        return;
+      }
+      setPhoto({ asset });
+      setError(null);
+    } catch {
+      setPhotoError('Couldn’t open the photo library. Check photo access and try again.');
+    } finally {
+      setPickingPhoto(false);
+    }
+  }
+
   function submitProfile() {
+    if (busy || bioTooLong) return;
     setAttemptedSave(true);
     setError(null);
     if (missingFields.length) return;
+    Keyboard.dismiss();
     mutation.mutate();
   }
 
@@ -129,14 +186,34 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
           <Text accessibilityRole="header" style={styles.title}>Complete your profile</Text>
           <Text style={styles.description}>Fields marked * are required.</Text>
           <View style={styles.photoBlock}>
-            <View style={styles.profileMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              {profile.avatarUrl ? (
-                <Image source={{ uri: profile.avatarUrl }} style={styles.profileImage} />
-              ) : (
-                <Feather name="camera" size={30} color={colors.primary} />
-              )}
-            </View>
-            <Text style={styles.photoCaption}>{profile.avatarUrl ? 'Profile photo' : 'Add a photo after setup'}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={photoUri ? photoLabel : `${photoLabel}, optional`}
+              accessibilityState={{ disabled: busy, busy: pickingPhoto }}
+              disabled={busy}
+              onPress={() => { void pickProfilePhoto(); }}
+              style={styles.photoButton}
+            >
+              <View style={styles.profileMark}>
+                {pickingPhoto ? <ActivityIndicator color={colors.primary} /> : photoUri ? (
+                  <Image source={{ uri: photoUri }} style={styles.profileImage} />
+                ) : (
+                  <Feather name="camera" size={30} color={colors.primary} />
+                )}
+              </View>
+              <Text style={styles.photoCaption}>{photoLabel}{!photoUri && <Text style={styles.photoOptional}> (optional)</Text>}</Text>
+            </Pressable>
+            {photo && (
+              <Pressable
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => { setPhoto(undefined); setPhotoError(null); setError(null); }}
+                style={styles.removePhoto}
+              >
+                <Text style={styles.photoCaption}>{profile.avatarUrl ? 'Discard new photo' : 'Remove photo'}</Text>
+              </Pressable>
+            )}
+            {!!photoError && <Text accessibilityRole="alert" style={[styles.error, styles.photoError]}>{photoError}</Text>}
           </View>
         </View>
 
@@ -147,21 +224,22 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
               label={REQUIRED_PROFILE_LABELS[key]}
               placeholder={key === 'interests' ? 'Separate interests with commas' : undefined}
               value={requiredFields[key]}
+              editable={!mutation.isPending}
               onChangeText={(value) => setRequiredFields((current) => ({ ...current, [key]: value }))}
               error={attemptedSave && missingFields.includes(key) ? requiredProfileFieldError(key) : undefined}
             />
           ))}
           <View>
-            <SetupField label="Bio" optional placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
+            <SetupField label="Bio" optional editable={!mutation.isPending} placeholder="Tell us about yourself" value={bio} onChangeText={setBio} multiline />
             <BioCharacterCount count={bioLength} edited={bioEdited} />
           </View>
-          <SetupField label="Graduation year" optional placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
-          <SetupField label="Internship/Company" optional placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
+          <SetupField label="Graduation year" optional editable={!mutation.isPending} placeholder="e.g. 2027" keyboardType="number-pad" value={graduationYear} onChangeText={setGraduationYear} />
+          <SetupField label="Internship/Company" optional editable={!mutation.isPending} placeholder="Add company or internship" value={internshipCompany} onChangeText={setInternshipCompany} />
         </View>
 
         <View style={styles.preferences}>
-          <SetupPreference icon="users" label="Open to networking" description="Connect with other students" value={openToNetwork} onChange={setOpenToNetwork} />
-          <SetupPreference icon="briefcase" label="Open to internships" description="Discover career opportunities" value={openToInternship} onChange={setOpenToInternship} />
+          <SetupPreference icon="users" label="Open to networking" description="Connect with other students" value={openToNetwork} disabled={mutation.isPending} onChange={setOpenToNetwork} />
+          <SetupPreference icon="briefcase" label="Open to internships" description="Discover career opportunities" value={openToInternship} disabled={mutation.isPending} onChange={setOpenToInternship} />
         </View>
 
         {attemptedSave && missingFields.length > 0 && (
@@ -170,10 +248,10 @@ function ProfileSetupForm({ account }: { account: ProfileSetupAccount }) {
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         <Pressable
           accessibilityRole="button"
-          accessibilityState={{ disabled: mutation.isPending || bioTooLong, busy: mutation.isPending }}
+          accessibilityState={{ disabled: busy || bioTooLong, busy: mutation.isPending }}
           onPress={submitProfile}
-          disabled={mutation.isPending || bioTooLong}
-          style={({ pressed }) => [styles.button, (pressed || mutation.isPending || bioTooLong) && styles.buttonDimmed]}
+          disabled={busy || bioTooLong}
+          style={({ pressed }) => [styles.button, (pressed || busy || bioTooLong) && styles.buttonDimmed]}
         >
           <Text style={styles.buttonText}>{mutation.isPending ? 'Saving…' : 'Complete Profile'}</Text>
         </Pressable>
@@ -202,11 +280,12 @@ function SetupField({ label, optional, multiline, error, ...props }: Omit<TextIn
   );
 }
 
-function SetupPreference({ icon, label, description, value, onChange }: {
+function SetupPreference({ icon, label, description, value, disabled, onChange }: {
   icon: 'users' | 'briefcase';
   label: string;
   description: string;
   value: boolean;
+  disabled: boolean;
   onChange: (value: boolean) => void;
 }) {
   return (
@@ -216,7 +295,7 @@ function SetupPreference({ icon, label, description, value, onChange }: {
         <Text style={styles.switchLabel}>{label}</Text>
         <Text style={styles.switchDescription}>{description}</Text>
       </View>
-      <Switch accessibilityLabel={label} value={value} onValueChange={onChange} trackColor={{ true: colors.primary }} />
+      <Switch accessibilityLabel={label} value={value} disabled={disabled} onValueChange={onChange} trackColor={{ true: colors.primary }} />
     </View>
   );
 }
@@ -233,9 +312,13 @@ const styles = StyleSheet.create({
   title: { fontFamily, fontSize: 30, lineHeight: 36, fontWeight: '700', letterSpacing: -0.8, color: colors.text },
   description: { fontFamily, fontSize: 15, lineHeight: 22, color: colors.muted, marginTop: spacing.xs },
   photoBlock: { marginTop: spacing.sm, alignItems: 'center', gap: spacing.xs },
+  photoButton: { alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.sm },
   profileMark: { width: 72, height: 72, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.card, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.pill, overflow: 'hidden' },
   profileImage: { width: '100%', height: '100%' },
   photoCaption: { fontFamily, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.primary, textAlign: 'center' },
+  photoOptional: { color: colors.muted, fontWeight: '400' },
+  removePhoto: { minHeight: 44, paddingHorizontal: spacing.sm, justifyContent: 'center' },
+  photoError: { textAlign: 'center' },
   fields: { gap: 9 },
   field: { gap: 3 },
   label: { fontFamily, fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.text },

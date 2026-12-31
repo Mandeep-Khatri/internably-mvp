@@ -2,10 +2,13 @@ import { useQuery } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Feather } from '@expo/vector-icons';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, FlatList, Keyboard, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Avatar, colors, radius, spacing } from '@internably/ui/src';
 import { ResourcesApi, type ConversationSummary as Conversation } from '@/api/resources';
 import ScreenContainer from '../shared/ScreenContainer';
+import ProfileAvatarLink from '../shared/ProfileAvatarLink';
+import ChatGroupAvatar from './ChatGroupAvatar';
+import { groupChatName, messageRequestsKey, studentName } from './messaging-display';
 
 function formatMessageTimestamp(timestamp?: string) {
   if (!timestamp) return undefined;
@@ -25,7 +28,7 @@ function formatMessageTimestamp(timestamp?: string) {
 }
 
 function latestActivity(conversation: Conversation) {
-  const date = conversation.messages?.[0]?.createdAt ?? conversation.updatedAt;
+  const date = conversation.messages?.[0]?.createdAt ?? conversation.updatedAt ?? conversation.createdAt;
   return (date && Date.parse(date)) || 0;
 }
 
@@ -34,15 +37,9 @@ function conversationPeer(c: Conversation, meId?: string) {
 }
 
 function conversationName(c: Conversation, meId?: string) {
-  const member = conversationPeer(c, meId)?.profile;
-  const first = member?.firstName?.trim() ?? '';
-  const last = member?.lastName?.trim() ?? '';
-  const full = `${first} ${last}`.trim();
-  return full || `Conversation ${c.id.slice(0, 6)}`;
-}
-
-function conversationAvatar(c: Conversation, meId?: string) {
-  return conversationPeer(c, meId)?.profile?.avatarUrl ?? null;
+  if (c.kind === 'GROUP') return groupChatName(c, meId);
+  const peer = conversationPeer(c, meId);
+  return peer ? studentName(peer) : `Conversation ${c.id.slice(0, 6)}`;
 }
 
 export default function MessagesScreen() {
@@ -56,6 +53,8 @@ export default function MessagesScreen() {
     queryKey: ['me'],
     queryFn: ResourcesApi.usersMe,
   });
+  const requests = useQuery({ queryKey: messageRequestsKey, queryFn: ResourcesApi.messageRequests });
+  const requestCount = requests.data?.length ?? 0;
   const meId = meQuery.data?.id;
   const searching = query.trim().length > 0;
 
@@ -77,6 +76,7 @@ export default function MessagesScreen() {
       await Promise.all([
         listQuery.refetch({ cancelRefetch: false }),
         meQuery.refetch({ cancelRefetch: false }),
+        requests.refetch({ cancelRefetch: false }),
       ]);
     } finally {
       setRefreshing(false);
@@ -91,6 +91,10 @@ export default function MessagesScreen() {
           <Text style={styles.brandText} numberOfLines={1}>
             <Text style={styles.brandIntern}>Intern</Text>ably
           </Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="New message" style={styles.compose}
+            onPress={() => { Keyboard.dismiss(); router.push('/messages/new'); }}>
+            <Feather name="edit" size={22} color={colors.primary} />
+          </Pressable>
         </View>
         <View style={styles.searchWrap}>
           <Feather name="search" size={18} color={colors.muted} />
@@ -118,39 +122,69 @@ export default function MessagesScreen() {
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         alwaysBounceVertical
+        ListHeaderComponent={(
+          <Pressable accessibilityRole="button" accessibilityLabel={requestCount ? `Requests, ${requestCount} pending` : 'Requests'}
+            onPress={() => { Keyboard.dismiss(); router.push('/messages/requests'); }} style={styles.requestsRow}>
+            <Text style={styles.requestsTitle}>Requests</Text>
+            {requestCount > 0 && <Text style={styles.requestCount}>{requestCount}</Text>}
+            <Feather name="chevron-right" size={18} color={colors.primary} />
+          </Pressable>
+        )}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={refreshInbox} tintColor={colors.primary} colors={[colors.primary]} />
         }
         renderItem={({ item }) => {
+          const isGroup = item.kind === 'GROUP';
           const name = conversationName(item, meId);
+          const peer = isGroup ? undefined : conversationPeer(item, meId);
+          const profileId = meId && peer?.id !== meId ? peer?.id : undefined;
+          const avatarUrl = peer?.profile?.avatarUrl;
+          const openChat = () => {
+            Keyboard.dismiss();
+            router.push({ pathname: '/messages/[id]', params: { id: item.id } });
+          };
           const latest = item.messages?.[0];
-          const lastMessage = latest?.type === 'PHOTO'
+          const preview = latest?.type === 'PHOTO'
             ? (latest.content ? `Photo · ${latest.content}` : 'Photo')
-            : latest?.content ?? 'Start a conversation';
+            : latest?.content ?? (item.kind === 'GROUP' && (item.members?.length ?? 0) < 2 ? 'Waiting for members to join' : 'Start a conversation');
+          const lastMessage = item.kind === 'GROUP' && latest?.sender
+            ? `${latest.sender.id === meId ? 'You' : studentName(latest.sender)}: ${preview}` : preview;
           const timestamp = formatMessageTimestamp(latest?.createdAt);
-          const label = [name, item.hasUnread && 'Unread conversation', lastMessage, timestamp?.date, timestamp?.time]
+          const label = [name, item.muted && 'Notifications muted', item.hasUnread && 'Unread conversation', lastMessage, timestamp?.date, timestamp?.time]
             .filter(Boolean)
             .join(', ');
           return (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={label}
-              onPress={() => router.push(`/messages/${item.id}`)}
-              style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-            >
-              <Avatar name={name} uri={conversationAvatar(item, meId)} size={AVATAR_SIZE} />
-              <View style={styles.mainCol}>
+            <View style={styles.row}>
+              {profileId ? (
+                <ProfileAvatarLink userId={profileId} name={name} uri={avatarUrl} size={AVATAR_SIZE} />
+              ) : (
+                <Pressable accessibilityRole="link" accessibilityLabel={isGroup ? `Open group info for ${name}` : label}
+                  onPress={isGroup ? () => {
+                    Keyboard.dismiss();
+                    router.push({ pathname: '/messages/group-info/[id]', params: { id: item.id } });
+                  } : openChat}>
+                  {isGroup ? <ChatGroupAvatar id={item.id} viewerId={meId} photoId={item.photoId} size={AVATAR_SIZE} /> : (
+                    <Avatar name={name} uri={avatarUrl} size={AVATAR_SIZE} />
+                  )}
+                </Pressable>
+              )}
+              <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={openChat}
+                style={({ pressed }) => [styles.mainCol, pressed && styles.rowPressed]}>
                 <View style={styles.rowTop}>
-                  <Text numberOfLines={1} style={[styles.name, item.hasUnread && styles.unreadText]}>{name}</Text>
+                  <View style={styles.nameRow}>
+                    <Text numberOfLines={1} style={[styles.name, item.hasUnread && styles.unreadText]}>{name}</Text>
+                    {!!item.muted && <Feather name="bell-off" size={13} color={colors.muted} />}
+                  </View>
                   {timestamp && <Text numberOfLines={1} style={styles.timestamp}>{timestamp.date ?? timestamp.time}</Text>}
                 </View>
                 <View style={styles.previewRow}>
                   <Text numberOfLines={1} style={[styles.message, item.hasUnread && styles.unreadPreview]}>{lastMessage}</Text>
                   {timestamp?.date && <Text numberOfLines={1} style={styles.timestamp}>{timestamp.time}</Text>}
                 </View>
-              </View>
-            </Pressable>
+              </Pressable>
+            </View>
           );
         }}
         ItemSeparatorComponent={() => <View style={styles.separator} />}
@@ -191,15 +225,21 @@ const styles = StyleSheet.create({
   titleRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'baseline',
+    alignItems: 'center',
     gap: spacing.sm,
   },
   title: {
+    flexGrow: 1,
     flexShrink: 1,
     color: colors.text,
     fontSize: 25,
     fontWeight: '700',
   },
+  compose: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  requestsRow: { minHeight: 46, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  requestsTitle: { flex: 1, color: colors.text, fontSize: 16, fontWeight: '700' },
+  requestCount: { color: colors.primary, fontWeight: '700' },
+  nameRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   searchWrap: {
     minHeight: 44,
     borderWidth: StyleSheet.hairlineWidth,
@@ -227,6 +267,7 @@ const styles = StyleSheet.create({
     color: colors.primary,
   },
   listContent: {
+    flexGrow: 1,
     paddingBottom: spacing.lg,
   },
   row: {
@@ -235,7 +276,6 @@ const styles = StyleSheet.create({
     minHeight: 70,
     gap: spacing.md,
     paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
   },
   rowPressed: {
     backgroundColor: colors.card,
@@ -243,6 +283,9 @@ const styles = StyleSheet.create({
   mainCol: {
     flex: 1,
     minWidth: 0,
+    minHeight: 70,
+    justifyContent: 'center',
+    paddingVertical: spacing.sm,
   },
   rowTop: {
     flexDirection: 'row',
@@ -250,7 +293,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   name: {
-    flex: 1,
+    flexShrink: 1,
     minWidth: 0,
     color: colors.text,
     fontSize: 16,
